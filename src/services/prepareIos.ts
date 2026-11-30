@@ -29,7 +29,7 @@ import { bundleServing } from '../lib/metroState.js';
 import {
   isSimulatorUdid,
   operatorDevicePin,
-  otherLiveSessionsOn,
+  sharedDeviceWarning,
   pinAmbiguousMessage,
   pinFixStep,
   pinMatches,
@@ -185,10 +185,7 @@ export async function prepareIos(
     }
   }
   // Another live session on the same simulator fights over the foreground app and the WDA session.
-  const sharedWith = otherLiveSessionsOn(sessions.list(), session, pick.udid);
-  const sharedNote = sharedWith.length
-    ? ` Warning: simulator ${pick.udid} is also bound to session(s) ${sharedWith.join(', ')}; they will compete for the foreground app and WDA.`
-    : '';
+  const sharedNote = sharedDeviceWarning(sessions.list(), session, pick.udid, 'simulator');
   if (sharedNote) sessions.addWorkaround(session, sharedNote.trim());
   // bind a SimctlDriver (also while still booting: follow-up polls and calls use the binding)
   const driver = session.driver instanceof SimctlDriver ? session.driver : new SimctlDriver(pick.udid);

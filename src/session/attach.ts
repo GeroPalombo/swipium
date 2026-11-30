@@ -278,6 +278,17 @@ export async function onlineSerialForAvd(avd: string, online: string[]): Promise
   return i >= 0 ? emus[i] : undefined;
 }
 
+/** AVD names of several emulator serials (best-effort, unnamed ones left out): names the
+ *  candidates of a MULTIPLE_DEVICES refusal. */
+export async function emulatorAvdNames(serials: string[]): Promise<Record<string, string>> {
+  const names = await Promise.all(serials.map((s) => emulatorAvdName(s).catch(() => undefined)));
+  const out: Record<string, string> = {};
+  serials.forEach((s, i) => {
+    if (names[i]) out[s] = names[i];
+  });
+  return out;
+}
+
 /** The AVD an Android plan targets: the AVD it boots, or the one its online emulator runs. Pins
  *  `expo run:android --device` so the build installs on the consented emulator, not any device. */
 export async function androidTargetAvd(t: { device?: string; willBoot: boolean; bootTarget?: string }): Promise<string | undefined> {
@@ -344,6 +355,15 @@ export async function rememberBoundAvd(
  *  fight over the foreground app and the WDA session). */
 export function otherLiveSessionsOn(all: Session[], self: Session, device: string): string[] {
   return all.filter((o) => o.id !== self.id && o.device === device && !!o.driver).map((o) => o.id);
+}
+
+/** The same-server "two sessions on one device" warning (leading space, or '' when none), for an iOS
+ *  simulator UDID or an Android serial. Callers record it as a workaround and append it to their result. */
+export function sharedDeviceWarning(all: Session[], self: Session, device: string, kind: 'simulator' | 'emulator'): string {
+  const sharedWith = otherLiveSessionsOn(all, self, device);
+  if (!sharedWith.length) return '';
+  const what = kind === 'simulator' ? 'the foreground app and WDA' : 'the foreground app and input';
+  return ` Warning: ${kind} ${device} is also bound to session(s) ${sharedWith.join(', ')}; they will compete for ${what}.`;
 }
 
 export async function resolveDevice(session: Session, prefer?: string): Promise<DeviceResolution> {

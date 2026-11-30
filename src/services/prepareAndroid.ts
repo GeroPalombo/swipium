@@ -24,7 +24,13 @@ import {
   classifyAndroidInstallError,
 } from '../lib/android.js';
 import { METRO_PORT, metroReadiness, wrongProjectMetroMessage } from '../lib/metroState.js';
-import { classifyAndroidSerials, onlineSerialForAvd, rememberBoundAvd, verifiedEmulatorSerials } from '../session/attach.js';
+import {
+  classifyAndroidSerials,
+  onlineSerialForAvd,
+  rememberBoundAvd,
+  sharedDeviceWarning,
+  verifiedEmulatorSerials,
+} from '../session/attach.js';
 import { log } from '../lib/logger.js';
 import type { DirectDriver } from '../drivers/DirectDriver.js';
 import { isInvalidArgumentError } from '../lib/result.js';
@@ -176,6 +182,10 @@ export async function prepareAndroid(
       if (aborted()) return { ok: false, aborted: true };
     }
 
+    // Another live session on the same emulator fights over the foreground app and input (same
+    // warning as qa_prepare_ios_target on a shared simulator).
+    const sharedNote = sharedDeviceWarning(sessions.list(), session, serial, 'emulator');
+    if (sharedNote) sessions.addWorkaround(session, sharedNote.trim());
     driver.useDevice(serial);
     session.device = serial; // bind early so all tools agree
     session.driver = driver;
@@ -199,7 +209,7 @@ export async function prepareAndroid(
         bound: true,
         device: serial,
         metro: rd,
-        resultText: `Bound ${serial} (bindOnly). ${a.rnDebug ? `Metro serving=${rd.serving} reverse=${rd.reverseSet} ready=${rd.ready}.` : ''}`,
+        resultText: `Bound ${serial} (bindOnly). ${a.rnDebug ? `Metro serving=${rd.serving} reverse=${rd.reverseSet} ready=${rd.ready}.` : ''}${sharedNote}`,
         result: { device: serial, bound: true, metro: rd },
       };
     }
@@ -345,7 +355,7 @@ export async function prepareAndroid(
       launchedOk,
       display,
       result,
-      resultText: `${launchedOk ? '✅' : '⚠️'} ${a.resolvedAppId} on ${serial} [${display}${viewHint}]; foreground=${foreground}.${metroHint ? '\n' + metroHint : ''}`,
+      resultText: `${launchedOk ? '✅' : '⚠️'} ${a.resolvedAppId} on ${serial} [${display}${viewHint}]; foreground=${foreground}.${sharedNote}${metroHint ? '\n' + metroHint : ''}`,
     };
   } catch (e) {
     if (aborted() || isAbortError(e)) return { ok: false, aborted: true };

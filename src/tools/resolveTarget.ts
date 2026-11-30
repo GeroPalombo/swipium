@@ -16,7 +16,7 @@ import { planTarget, type TargetInputs } from '../core/targetPlan.js';
 import { detectContext, hasAnyDevice, type DetectedContext } from '../context/detect.js';
 import { buildPlan, type Plan } from '../plan/plan.js';
 import { listFlowFiles } from '../flows/discover.js';
-import { onlineSerialForAvd, operatorDevicePin, verifiedEmulatorSerials } from '../session/attach.js';
+import { emulatorAvdNames, onlineSerialForAvd, operatorDevicePin, verifiedEmulatorSerials } from '../session/attach.js';
 import { loadProjectFixtures } from './startSession.js';
 import type { Session, SessionStore } from '../session/store.js';
 
@@ -114,7 +114,12 @@ export function registerResolveTarget(server: McpServer, sessions: SessionStore)
         preferRealDevice,
         artifactPlatform: art?.best?.platform,
         artifactInstallTargets: art?.best?.installableOn,
-        android: { online, avds, emulators },
+        android: {
+          online,
+          avds,
+          emulators,
+          ...(!requestedDevice && emulators.length > 1 ? { avdNames: await emulatorAvdNames(emulators) } : {}),
+        },
         ios: {
           bootedSimulators: sims.filter((s) => s.state === 'Booted').map((s) => ({ udid: s.udid, name: s.name })),
           availableSimulators: sims.filter((s) => s.state !== 'Booted').map((s) => ({ udid: s.udid, name: s.name })),

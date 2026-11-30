@@ -30,6 +30,7 @@ import {
   pinnedTarget,
   sessionAvdFor,
   verifiedEmulatorSerials,
+  emulatorAvdNames,
 } from '../../session/attach.js';
 import { universalApkCachePath } from '../../artifacts/bundletool.js';
 import { ensurePrelaunchAppMap } from '../../appMap/prelaunch.js';
@@ -378,7 +379,13 @@ export async function handleTestThis(server: McpServer, sessions: SessionStore, 
     preferRealDevice: false,
     artifactPlatform,
     artifactInstallTargets: art.best?.installableOn,
-    android: { online: onlineAll, avds, emulators },
+    // Several emulators and nothing chosen is MULTIPLE_DEVICES: name each candidate by its AVD.
+    android: {
+      online: onlineAll,
+      avds,
+      emulators,
+      ...(!requestedDevice && emulators.length > 1 ? { avdNames: await emulatorAvdNames(emulators) } : {}),
+    },
     ios: {
       bootedSimulators: sims.filter((s) => s.state === 'Booted').map((s) => ({ udid: s.udid, name: s.name })),
       availableSimulators: sims.filter((s) => s.state !== 'Booted').map((s) => ({ udid: s.udid, name: s.name })),
@@ -435,6 +442,17 @@ export async function handleTestThis(server: McpServer, sessions: SessionStore, 
         extra: blockedExtra,
       });
     }
+    if (target.blocked.failureCode === 'MULTIPLE_DEVICES')
+      return qaFail('MULTIPLE_DEVICES', {
+        what: target.blocked.detail,
+        nextSteps: [
+          ...(target.candidates ?? [])
+            .slice(0, 4)
+            .map((c) => `qa_test_this ${JSON.stringify({ ...reinvokeArgs, device: c.device })}${c.name ? ` (${c.name})` : ''}`),
+          `Or set ${DEVICE_PIN_ENV}=<serial | AVD name | simulator UDID> in the MCP server's env to pin this server to one device.`,
+        ],
+        extra: blockedExtra,
+      });
     const pin = operatorDevicePin();
     if (target.blocked.failureCode === 'NO_DEVICE' && !device && !sessionBound && pin)
       return qaFail('NO_DEVICE', {
