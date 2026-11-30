@@ -2,7 +2,8 @@
 // or a name under .swipium/flows, confined to the project root and to flow file extensions.
 
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isNoFollowPath } from '../lib/noFollowFs.js';
 import { withinRootOrNull } from './paths.js';
 
 export type FlowSourceErrorCode = 'FLOW_NOT_FOUND' | 'INVALID_ARGUMENT' | 'INVALID_FLOW' | 'UNSAFE_ACTION_REFUSED';
@@ -46,7 +47,18 @@ export function loadFlowSource(
     if (FLOW_FILE_EXT.test(flow)) raw.push(join(root, '.swipium', 'flows', flow));
   }
   const candidates: string[] = [];
+  // A candidate under .swipium/ must not be (or sit under) a symlink: a cloned repo could commit
+  // .swipium/flows/x.yaml (or .swipium/ itself) as a link elsewhere. Checked on the raw path, before
+  // realpath, and never read; reported only when no other candidate is found.
+  let refusedLink: string | undefined;
+  const swipiumDir = resolve(root, '.swipium');
   for (const p of raw) {
+    const rel = relative(swipiumDir, resolve(p));
+    const underSwipium = !!rel && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+    if (underSwipium && !isNoFollowPath(root, p)) {
+      refusedLink ??= p;
+      continue;
+    }
     const confined = withinRootOrNull(root, p);
     if (confined) candidates.push(confined);
     else if (p === raw[0] && explicitPath) {
@@ -74,6 +86,12 @@ export function loadFlowSource(
         return { error: `Could not read ${p}: ${String(e)}`, errorCode: 'INVALID_FLOW' };
       }
     }
+  }
+  if (refusedLink) {
+    return {
+      error: `Refusing to read ${refusedLink}: it (or .swipium/ or a folder below it) is a symlink. Swipium does not follow symlinks under .swipium/; replace it with a regular file.`,
+      errorCode: 'UNSAFE_ACTION_REFUSED',
+    };
   }
   return {
     error: `Flow not found. Looked for: ${candidates.join(', ') || '(no project root; pass projectRoot or set SWIPIUM_PROJECT_ROOT)'}`,

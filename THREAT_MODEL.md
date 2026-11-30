@@ -242,8 +242,20 @@ A developer clones an untrusted repository and points Swipium at it.
   so an existing file or a planted symlink is never overwritten or followed, and only when the real
   path of the target folder is inside the real project root. The source walkers (static scan,
   code and feature index) do not follow symlinks.
-  Not covered: reads still follow symlinks (a linked `config.json` or `policy.json` is read, and a
-  file that does not parse falls back to defaults). The check and the write are separate steps, so
+  Reads of the repo-controlled files under `.swipium/` refuse a symlink the same way (since 2.4.1;
+  the same check, plus `O_NOFOLLOW` on the file itself), whether the link is the file, `.swipium/`
+  or a folder on the way: a linked `policy.json` is treated as invalid and ignored, so every
+  failure blocks and no `ciAllowMutations` entry applies (`swipium report` exits 2 on it, reports
+  carry the "policy.json was ignored" notice); a linked `config.json`, `fixtures.json`,
+  `test-data-policy.json` or `issues/policy.json` reads as absent, so the defaults apply
+  (`qa_start_session` warns about a linked `config.json`, `fixtures.json` or `policy.json`, and
+  `swipium scan` leaves a linked `config.json` unread and unwritten); a linked `test-suite.json` reads as an
+  empty suite flagged in the report, and merges into it are refused; a linked flow under
+  `.swipium/flows/` is refused by name with `UNSAFE_ACTION_REFUSED` and skipped by flow discovery,
+  `qa_smoke` and feature scope; linked page objects, POM tests, suites and state profiles are
+  skipped or refused. Not covered: Swipium's own generated data under `.swipium/` (app map,
+  issue log and index, explore memory, run history) is still read through a link, and a file that
+  does not parse falls back to defaults. The check and the read or write are separate steps, so
   another local process racing to swap a folder for a symlink in between is out of scope; a
   committed symlink is caught.
 - **git refusal**. Swipium refuses to spawn `git` itself or through `sh -c`-style payloads

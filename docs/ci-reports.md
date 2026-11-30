@@ -582,8 +582,9 @@ finding:
 
 Each failure is checked in this order:
 
-1. **No policy file**: every failure blocks. **An invalid one** (not JSON, not an object, or a list
-   field that isn't an array of strings) is refused by the CLI with
+1. **No policy file**: every failure blocks. **An invalid one** (not JSON, not an object, a list
+   field that isn't an array of strings, or a symlink: Swipium never follows a `policy.json` or
+   `.swipium/` that is a link) is refused by the CLI with
    `❌ INVALID_ARGUMENT: <path> <problem>` and exit 2, before anything is rendered. `qa_report`
    exports inside an agent session fall back to "every failure blocks" instead, and the report
    records why in `releasePolicyNotice` (`report.json`). **Unknown keys** (a typo such as
