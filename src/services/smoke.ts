@@ -177,7 +177,13 @@ export async function runSmoke(sessions: SessionStore, session: Session, d: Driv
       noteScreenMutation(session); // a snapshot from before the launch is stale (the dump below may fail)
       if (!hungDetail) {
         sessions.milestone(session, 'smoke_launch'); // the app under test was launched: qa_report's "reached the app"
-        settledTree = !!(await settle(d, { timeoutMs: 8000 })).xml;
+        settledTree = await settle(d, { timeoutMs: 8000 }).then(
+          (s) => !!s.xml,
+          (e) => {
+            if (isAbortError(e)) throw e;
+            return false;
+          },
+        );
       }
     }
     // RN/Expo: don't judge the splash / "Bundling 47%" screen. Bounded wait until the app rendered.

@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto';
 import { boundsContain, isTextFieldClass, signature } from '../snapshot/parse.js';
 import { composeLabelOf, fieldReadBack, typedReadBack } from '../core/readBack.js';
 import { settle } from '../snapshot/settle.js';
+import { guardKeyboard, isKeyboardKey } from '../core/keyboardGuard.js';
 import {
   adoptSnapshot,
   freshSnapshot,
@@ -594,12 +595,24 @@ export async function runFlow(
             failureCode: 'BACKEND_UNSUPPORTED',
           };
         }
-        const t = await resolveTarget(session, targetForTapSelector(selector, provenance), { waitMs: FLOW_TARGET_WAIT_MS });
-        if ('error' in t) return { ok: false, detail: t.error, failureCode: classifyFlowDriverError(t.error, 'ELEMENT_NOT_FOUND') };
+        const target = targetForTapSelector(selector, provenance);
+        const resolvedTap = await resolveTarget(session, target, { waitMs: FLOW_TARGET_WAIT_MS });
+        if ('error' in resolvedTap)
+          return { ok: false, detail: resolvedTap.error, failureCode: classifyFlowDriverError(resolvedTap.error, 'ELEMENT_NOT_FOUND') };
+        // A target under the soft keyboard would hit a key: hide the keyboard first, as qa_act does.
+        // A key of the on-screen keyboard is the target itself.
+        let t = resolvedTap;
+        let kbWarning: string | undefined;
+        if (!isKeyboardKey(session, t)) {
+          const g = await guardKeyboard(session, d, t, target);
+          if ('blocked' in g) return { ok: false, detail: g.blocked.what, failureCode: 'KEYBOARD_OBSTRUCTION' };
+          t = g.t;
+          kbWarning = g.warning;
+        }
         await d.pressXY(t.x, t.y, 100);
         sessions.bump(session, 'actions');
         await settleStep();
-        return { ok: true };
+        return { ok: true, ...(kbWarning ? { detail: `⚠ tap: ${kbWarning}` } : {}) };
       }
       case 'tapAt':
         await d.pressXY(step.x, step.y, 100);
@@ -687,16 +700,23 @@ export async function runFlow(
             };
           }
           // selector-bound: focus the named field first (no reliance on existing focus)
-          const t = await resolveTarget(session, targetForTapSelector(into.out, provenance), { waitMs: FLOW_TARGET_WAIT_MS });
-          if ('error' in t)
+          const intoTarget = targetForTapSelector(into.out, provenance);
+          const field = await resolveTarget(session, intoTarget, { waitMs: FLOW_TARGET_WAIT_MS });
+          if ('error' in field)
             return {
               ok: false,
-              detail: `field "${shown(into.out)}": ${t.error}`,
-              failureCode: classifyFlowDriverError(t.error, 'ELEMENT_NOT_FOUND'),
+              detail: `field "${shown(into.out)}": ${field.error}`,
+              failureCode: classifyFlowDriverError(field.error, 'ELEMENT_NOT_FOUND'),
             };
+          // A field under the soft keyboard: the focus tap would hit a key and the text would land
+          // in the previously focused field. Hide the keyboard first, as qa_act type does.
+          const g = await guardKeyboard(session, d, field, intoTarget);
+          if ('blocked' in g)
+            return { ok: false, detail: `field "${shown(into.out)}": ${g.blocked.what}`, failureCode: 'KEYBOARD_OBSTRUCTION' };
+          const t = g.t;
           // Field hop: with the keyboard already up, "shown" says nothing about the new field having
           // focus yet, so keep the same floor qa_act uses before typing.
-          const imeWasUp = await d.imeShown().catch(() => false);
+          const imeWasUp = g.imeUp;
           // The field's Compose label from its node before typing (the read-back strips only it).
           const preNode = t.ref ? session.lastSnapshot?.fullByRef.get(t.ref) : undefined;
           const label = composeLabelOf(preNode && isTextFieldClass(preNode.cls) ? preNode : undefined);
