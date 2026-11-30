@@ -4,7 +4,7 @@ All notable public changes to Swipium are documented here.
 
 ## 2.4.1 - 2026-11-30
 
-Swipium 2.4.1 is a maintenance and hardening release. It updates a dependency with a security advisory, stops reading project files under `.swipium/` through symlinks, asks consent before pushing the opt-in Android dumper to a device, makes `qa_test_this` stop instead of guessing when several devices are online, and fixes the `visual_diff` policy and several report edge cases. No tools were added or removed (still 55), and no tool inputs or descriptions changed: the schema hash is unchanged (`efa954ed4ab3450d`), so a client restart is only needed to load the new server.
+Swipium 2.4.1 is a maintenance and hardening release. It updates a dependency with a security advisory, stops reading project files under `.swipium/` through symlinks, asks consent before pushing the opt-in Android dumper to a device, makes `qa_test_this` stop instead of guessing when several devices are online, and fixes the `visual_diff` policy and several report edge cases. It also fixes ten bugs in the core action loop (a failed screen read reported as success, a session-wide no-change budget, flow taps under the soft keyboard, iOS selector checks that passed when WebDriverAgent was down), cuts agent round trips (no re-read of `report.md`, poll hints with `waitMs`, a richer `qa_job_status`), and adds `swipium init claude-desktop`, `swipium init windsurf`, `swipium doctor` and `swipium verify --json`. No tools were added or removed (still 55), and no tool inputs or descriptions changed: the schema hash is unchanged (`efa954ed4ab3450d`), so a client restart is only needed to load the new server.
 
 ### Upgrade checklist
 
@@ -14,7 +14,17 @@ Items tagged **You** need an action from you. Items tagged **Automatic** happen 
 2. **You (repos whose `.swipium/` files are symlinks):** `policy.json`, `config.json`, `fixtures.json`, `test-suite.json`, flows and the other project-controlled files under `<project>/.swipium/` are no longer read through a symlink (the file, `.swipium/` itself or any folder on the way). A linked `policy.json` is ignored as invalid, so every failure blocks and `swipium report` exits 2. Replace the links with regular files.
 3. **You (`SWIPIUM_ANDROID_DUMPER=agent`):** pushing the dumper jar to a device now needs the consent `android_dumper_push`, asked once per device per server process. On clients without elicitation, and on protocol 2026-07-28 connections, add it to `SWIPIUM_CONSENT_PREAPPROVE` (`swipium init claude --trust-local` does). Without consent, dumps use `uiautomator dump` and one warning is logged; no action fails.
 4. **You (policies with `warnOn: ["visual_diff"]`):** a failed `assertImage`, `assertOcrText` or `assertDiff` in `qa_flow_run`, or in a saved flow replayed by `qa_smoke`, is now warned instead of blocking, as documented. A run that blocked on one can now pass the gate.
-5. **Automatic:** a second session on the same Android emulator in the same server is warned about, as on iOS.
+5. **You (agents and scripts calling `qa_act`):** some calls that used to return `ok:true` now fail:
+   - an action whose screen could not be read afterwards is `SNAPSHOT_FAILED` (an observation failure; the stored snapshot is kept), not `ok:true` with every element listed as removed. Flow steps fail the same way;
+   - `wait` with a `for` that names no element (for example `{label:"X", gone:true}`, where `label` is not a key) is `INVALID_ARGUMENT`;
+   - a `target.index` past the number of matches is `ELEMENT_NOT_FOUND` (it tapped the first match), and a negative or fractional index is `INVALID_ARGUMENT`;
+   - `scroll untilVisible` clamps `maxScrolls` to 30 and stops after 50 s (`scrollTimedOut:true`);
+   - an iOS native-selector check that WebDriverAgent could not answer is `WDA_UNREACHABLE` (or `INVALID_SELECTOR` for a selector it rejected), so a flow `assertNotVisible` or a `wait {gone:true}` no longer passes with WDA down.
+6. **You (scripts driving the CLI):** `swipium init` refusals and usage errors go to stderr with a `swipium init:` prefix (they were on stdout; the exit code is still 2). `swipium report` and `swipium scan` errors start with `swipium report:` / `swipium scan:`. `swipium report --latest` with `--session` or `--report` exits 2. `swipium gc` exits 1 when `~/.swipium/projects.json` is corrupt (it exited 0). `swipium verify` no longer prints the server's log lines on a passing run; pass `--verbose`.
+7. **You (agents following `nextRecommendedAction`):** a completed `qa_test_this` result that carries `reportHead` recommends `{tool:"none"}`: relay `reportHead` and give the user `reportHtmlPath`, with no further call. Handle `tool:"none"` as "no call needed".
+8. **Automatic:** the no-change budget (`maxNoChangeActions`) counts consecutive no-change actions only. An action that changes the screen, or an `untilVisible` scroll that finds its target, starts the count again, so scattered no-change taps (an already-selected tab, the end of a list) no longer stop the session.
+9. **Automatic:** flow `tap` and `inputText into` hide the Android soft keyboard first when it covers the target, as `qa_act` does, and fail with `KEYBOARD_OBSTRUCTION` when it can't be hidden.
+10. **Automatic:** a second session on the same Android emulator in the same server is warned about, as on iOS.
 
 ### Security
 
@@ -33,6 +43,34 @@ Items tagged **You** need an action from you. Items tagged **Automatic** happen 
 - `MULTIPLE_DEVICES` from `qa_test_this`, `qa_test_feature` and `qa_resolve_target` (upgrade checklist item 1). The next steps give one ready-to-run call per candidate, and `qa_resolve_target` lists them in `targetPlan.candidates`. A `qa_test_feature` session whose bound device went offline, with several emulators online, gets the same error instead of moving to the first one. The `MULTIPLE_DEVICES` recovery text now names `device` and `SWIPIUM_DEVICE`.
 - `qa_prepare_target`, `qa_test_this` and `qa_test_feature` warn when another live session in the same server is bound to the same Android emulator, and record it as a workaround. Sessions in two different Swipium servers are still not detected.
 
+### Agent loop
+
+- `qa_act` reported an action as successful when no UI tree could be read afterwards (`changed:true`, every element listed as removed) and replaced the stored snapshot with an empty one. It now returns `SNAPSHOT_FAILED` and keeps the snapshot; a WebDriverAgent `/source` failure also switches the session to visual fallback, as a dump failure does. Flow steps fail the same way, and `qa_smoke` handles the error.
+- The no-change budget counted no-change actions over the whole session, so the budget stop text ("repeated no-change actions") was wrong after scattered ones. It counts consecutive ones now (upgrade checklist item 8).
+- Flow `tap` and `inputText into` tapped targets under the Android soft keyboard: the tap hit a key, and with `into` the text could land in the previously focused field (a password in the email field). They now hide the keyboard first (upgrade checklist item 9).
+- `qa_act wait` decided without reading the screen: a `for` with no element returned `ok:true`, and a short `timeoutMs` returned `ELEMENT_NOT_FOUND` with the element on screen. The screen is always read at least once (native selectors too), and a failed read is `SNAPSHOT_FAILED`. A native-selector wait that WebDriverAgent could not answer is `WDA_UNREACHABLE` or `INVALID_SELECTOR`, never `gone:true`.
+- `target.index` past the matches tapped the first match; it is `ELEMENT_NOT_FOUND` naming how many matched (a flow keeps polling while a list may still be loading).
+- `scroll untilVisible` had no time bound; `maxScrolls` is clamped to 30 with a note, and the loop stops after 50 s.
+- **iOS native selectors:** a check WebDriverAgent could not answer (down, a timed-out find, a 5xx) read as "not there". Only WDA's "no such element" answer does now. Flow `assertVisible`, `assertNotVisible`, `waitForVisible` and `scrollTo` fail with `WDA_UNREACHABLE`, or `INVALID_SELECTOR` for a selector WDA rejects (a malformed predicate), instead of passing or reporting `BACKEND_UNSUPPORTED`.
+- Flow visibility by `id=<resource-id>` treated a disabled element as not visible, while text queries didn't; a disabled element counts as visible now.
+- **Android launch:** `am start` errors printed on stderr (Android 7 and later) were missed by app launch and the clean-task relaunch, so the fallback launch never ran. Both read stdout and stderr now.
+- `qa_wait` with `timeoutMs: 0` timed out without checking; every `for` kind checks once.
+
+### Agent experience
+
+- A completed `qa_test_this` run told the agent to re-read `report.md`, which it already had inline as `reportHead`, and its text carried the head twice. It now recommends relaying `reportHead` and `reportHtmlPath` (`nextRecommendedAction.tool:"none"`), and the JSON part of the text leaves the head out. `qa_status`, the server instructions and the skill say the same. `qa_test_feature` (no head) still points at `report.md`.
+- Every "job started" or "still running" hint, and `qa_status`'s running-job step, names `qa_job_status` with `waitMs:45000`. `waitMs` defaults to 0, so the old hints made agents poll in a busy loop.
+- `qa_status`'s `nextBestAction` now matches its `firstCall` (`waitForCompletion:true`), and the poll step names its `waitMs`.
+- The skill and the `swipium_bug_repro` prompt no longer ask for a `qa_screenshot` before `qa_note` (a pass or fail note takes its own checkpoint screenshot since 2.4.0). The skill says `qa_generate {target:"flow", save:true}` to write a flow file, and `qa_flow_run {mode:"plan"}` to validate flows under `SWIPIUM_TOOLS=core`.
+- `qa_job_status` adds `terminal`, `state`, `startedAt`, `endedAt`, `durationMs` and `failureCode` for every job kind (also in its output schema). Cancelled jobs carry `CANCELLED: ...` errors, crashed jobs and jobs that were running at a server restart report `UNKNOWN`, and failed `qa_test_this`, `qa_explore` and `qa_test_feature` jobs prefix their error with a failure code. `status` is unchanged.
+
+### CLI
+
+- New `swipium init claude-desktop` (macOS and Windows; refused on Linux, where there is no official app) and `swipium init windsurf`. Both merge a user-scope `swipium` entry under `mcpServers` (preview without `--apply`, other servers kept, a malformed file refused) with absolute node and `dist/index.js` paths, since GUI apps don't inherit the shell PATH. `SWIPIUM_PROJECT_ROOT` is set only with `--cwd`.
+- `swipium doctor` is an alias of `swipium verify`, and an unknown command gets a "did you mean" over every command.
+- `swipium verify` keeps the server's JSON log lines out of a passing run (printed on failure or with `--verbose`). New `--json` prints the verdict as one JSON object (ok, status, version, tool and prompt counts, missing lists, schema hash, warnings) for CI. Exit codes are unchanged.
+- Error output and exit codes are consistent (upgrade checklist item 6), and `--help` for `suite`, `gc` and `init` says what each subcommand does, where each client's config is written and which exit codes to expect.
+
 ### Fixed
 
 - **`visual_diff` policy:** in 2.4.0 the gate looked for a step list that flow outcomes never record, so a failed visual check in `qa_flow_run` or a `qa_smoke` saved flow still blocked under `warnOn: ["visual_diff"]` in every surface (`--fail-on-gate`, JUnit, GitHub summary, SARIF, report.html). It now reads the flow's visual-step flag. A failing `assertVisible` or `waitForVisible`, and an agent's `qa_note` fail, still block. This closes the 2.3.5 known issue.
@@ -41,6 +79,15 @@ Items tagged **You** need an action from you. Items tagged **Automatic** happen 
 - **Emoji cut in half:** `report.md`, the `qa_test_this` report head, GitHub summary cells, and step `target` and `screen` labels no longer end a shortened string on half of an emoji (or any character outside the Basic Multilingual Plane), which showed as a replacement character.
 - **GitHub summary:** a summary cut at the 900 KB cap still ends with `Full report: the swipium-report.html artifact of this run`.
 - **JUnit:** naming thousands of cases that share a workflow name is no longer quadratic.
+
+### Docs, packaging and CI
+
+- The CI recipe in [ci-reports.md](docs/ci-reports.md) installs a pinned `swipium@2.4.1` once and runs `swipium report` from it (it ran an unpinned `npx swipium` in every step, so the report CLI could differ from the server that wrote the session), uses the same checkout and setup-node pins as Swipium's own CI, and pins Claude Code to major 2. A test keeps the pinned version in step with the package.
+- `server.json` declares the optional `SWIPIUM_TEST_USERNAME`, `SWIPIUM_TEST_OTP` (secret), `SWIPIUM_DEVICE`, `SWIPIUM_MAX_WAIT_MS`, `SWIPIUM_TOOLS`, `ANDROID_HOME` and `JAVA_HOME`, so registry-aware clients can offer them.
+- The npm package, the MCP Registry entry, the Claude Code plugin and its marketplace entry share one description and keyword set. The plugin starts `swipium@<plugin version>` instead of the latest release.
+- Docs: Claude Desktop and Windsurf setup with a PATH note for manual `npx` configs; `swipium verify` only warns about a missing prompt; `swipium init claude --apply` skips verify when Claude already has the same registration; `audit:prod` uses `--audit-level=low`.
+- CI runs typecheck, lint, format, audit and pack once in a `static` job, keeps the Node and OS matrix for build and tests, and adds a `package-smoke` job that installs the packed tarball and runs `swipium --version` and `swipium verify`. `npm run release:check` fails when the tarball would include a file-sync duplicate such as `server 2.js`.
+- The test suite no longer waits out real 5 s timeouts, and tests with tight wall-clock limits use fake timers, so it runs faster (about 225 s of test time instead of 310 s) and flakes less on loaded runners.
 
 ### Dependencies
 
