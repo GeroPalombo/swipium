@@ -918,6 +918,12 @@ export class SessionStore {
     s.counters[key] += by;
     this.persist(s);
   }
+  /** The screen changed: the no-change budget counts consecutive no-change actions, so restart it. */
+  resetNoChange(s: Session): void {
+    if (s.counters.noChangeActions === 0) return;
+    s.counters.noChangeActions = 0;
+    this.persist(s);
+  }
   /** Returns a stop reason if any budget is exhausted, else null. */
   budgetStop(s: Session): string | null {
     const c = s.counters;
@@ -927,7 +933,7 @@ export class SessionStore {
     if (c.actions >= b.maxActions) return `action budget reached (${c.actions}/${b.maxActions})`;
     if (c.screenshots >= b.maxScreenshots) return `screenshot budget reached (${c.screenshots}/${b.maxScreenshots})`;
     if (c.noChangeActions >= b.maxNoChangeActions)
-      return `repeated no-change actions (${c.noChangeActions}/${b.maxNoChangeActions}): likely wrong coords / disabled element / auth wall`;
+      return `repeated no-change actions (${c.noChangeActions}/${b.maxNoChangeActions} in a row): likely wrong coords / disabled element / auth wall`;
     return null;
   }
   updateJob(s: Session, job: JobRecord, patch: Partial<JobRecord>): void {

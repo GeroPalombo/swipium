@@ -64,11 +64,11 @@ Prefer durable ids (`testID`, `accessibilityIdentifier`, resource ids) over visi
 | --- | --- | --- |
 | `prepareTarget` | bare | Launches the flow's app and waits for the screen to settle. Adds a warning to the step `detail` when the app is not in front afterwards. |
 | `restartApp` | bare | Relaunches the app into a fresh task (on Android, an activity of another app left on top of its task is cleared too). Mutating. Adds a warning to the step `detail` when the app is not in front afterwards (a permission dialog on top is legitimate, so this is not a failure). |
-| `tap` | `tap: "<selector>"` | Taps an element, waiting up to 5 s for it. |
+| `tap` | `tap: "<selector>"` | Taps an element, waiting up to 5 s for it. When the soft keyboard covers the element it is hidden first, as in `qa_act`. |
 | `tapAt` | `tapAt: [x, y]` | Taps a coordinate. Coordinate-only flows are flagged as brittle. |
 | `tapImage` | `tapImage: <png>` or `{template, minScore}` | Template-matches a PNG and taps it. |
 | `tapOcrText` | `tapOcrText: "<text>"` or `{text, minConfidence}` | Finds text by OCR and taps it. Needs an OCR provider. |
-| `inputText` | `inputText: "<text>"` or `{into, text, secret}` | Types text; `into` waits up to 5 s for the field, focuses it, and types as soon as the keyboard is up (at most 600 ms). `secret` defaults to true when the text references a credential-like variable. |
+| `inputText` | `inputText: "<text>"` or `{into, text, secret}` | Types text; `into` waits up to 5 s for the field, hides the soft keyboard first when it covers the field (as `qa_act` does), focuses it, and types as soon as the keyboard is up (at most 600 ms). `secret` defaults to true when the text references a credential-like variable. |
 | `assertVisible` | `assertVisible: "<selector>"` | Waits up to 5 s for the element; fails with `ASSERTION_FAILED` when it doesn't appear. |
 | `assertNotVisible` | `assertNotVisible: "<selector>"` | Fails when visible. Checked once, with no wait. |
 | `assertImage` | `assertImage: <png>` or `{template, minScore}` | Asserts a PNG template is on screen. |
