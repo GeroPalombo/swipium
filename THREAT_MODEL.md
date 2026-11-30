@@ -442,8 +442,12 @@ their limits.
   for credentials again.
 - **Opt-in Android dumper writes to the device**. With `SWIPIUM_ANDROID_DUMPER=agent`, Swipium
   pushes a small dex jar to `/data/local/tmp/swipium-dumper.jar`, runs it through `app_process` as
-  the shell user and talks to it over an `adb forward` socket. The opt-in variable is the only gate
-  (there is no consent prompt yet). The agent holds the device's single UiAutomation connection
+  the shell user and talks to it over an `adb forward` socket. Besides the opt-in variable, the push
+  is gated by consent `android_dumper_push`, asked once per device per server process: operator
+  pre-approval (`SWIPIUM_CONSENT_PREAPPROVE`) or an out-of-band elicitation prompt; it has no
+  `requiresConsent` re-call, so the model cannot approve it. Declined or unavailable, Swipium keeps
+  using `uiautomator dump` and writes nothing. A device that already holds a byte-identical jar
+  (sha256) is not asked, since nothing is written. The agent holds the device's single UiAutomation connection
   until it exits (120 s after its last dump, or with Swipium). The jar and the `adb forward` entries
   are removed when Swipium stops the agent and when the server shuts down (best effort, about 1 s).
   The socket is an abstract Unix socket (`localabstract:swipium-dumper`) with no file permissions,

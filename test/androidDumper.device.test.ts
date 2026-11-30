@@ -9,6 +9,7 @@ const serial = process.env.SWIPIUM_DEVICE_SERIAL;
 describe.skipIf(!serial)('android dumper agent on a device', () => {
   it('dumps faster than exec-out and parses', async () => {
     process.env.SWIPIUM_ANDROID_DUMPER = 'agent';
+    process.env.SWIPIUM_CONSENT_PREAPPROVE = 'android_dumper_push'; // the jar push is consent-gated
     const { DirectDriver } = await import('../src/drivers/DirectDriver.js');
     const { stopAndroidDumper } = await import('../src/drivers/androidDumper.js');
     const { parseSnapshot } = await import('../src/snapshot/parse.js');
@@ -31,6 +32,7 @@ describe.skipIf(!serial)('android dumper agent on a device', () => {
     } finally {
       await stopAndroidDumper(serial);
       delete process.env.SWIPIUM_ANDROID_DUMPER;
+      delete process.env.SWIPIUM_CONSENT_PREAPPROVE;
     }
   }, 60_000);
 });

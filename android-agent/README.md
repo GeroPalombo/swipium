@@ -10,6 +10,17 @@ MCP server's `env`, Swipium reads the UI tree through this agent instead of runn
   `/data/local/tmp/swipium-dumper.jar` and starts it with
   `CLASSPATH=/data/local/tmp/swipium-dumper.jar app_process / com.swipium.dumper.Main`. No APK is
   installed.
+- The push needs consent `android_dumper_push` (risk low), asked once per device per server
+  process right before the first push. `SWIPIUM_CONSENT_PREAPPROVE=android_dumper_push` in the
+  server env approves it without a prompt (`swipium init claude --trust-local` includes it).
+  Otherwise, on a client that supports MCP elicitation (2025-era protocol), the user is asked in an
+  out-of-band prompt; the model can never approve it. Protocol 2026-07-28 connections can't prompt
+  in the middle of a call, so pre-approve it there. Nothing is pushed or asked when an agent
+  already answers or `/data/local/tmp/swipium-dumper.jar` already matches the shipped jar
+  (sha256). Declined or dismissed: that device uses `uiautomator dump` until the server restarts.
+  No way to ask: `uiautomator dump` for 60 s, then Swipium checks again. Either way the dump
+  itself never fails, and one `warn` line ("android dumper: not pushing the jar without consent")
+  is logged per device.
 - The agent keeps one UiAutomation connection open and serves dumps on the abstract socket
   `localabstract:swipium-dumper`, which Swipium reaches through `adb forward`. It serves only
   connections from the shell user (adb) or root (peer uid check), so apps on the device cannot
@@ -38,7 +49,6 @@ waits up to the 2 s idle limit per dump.
 - Android allows one UiAutomation client at a time. While the agent runs, Appium UiAutomator2,
   Maestro and `uiautomator dump` started outside Swipium fail with "UiAutomationService already
   registered". Wait two minutes after the last Swipium snapshot, or unset the variable.
-- The device write is gated only by the opt-in variable; there is no consent prompt for it yet.
 - The abstract socket has no file permissions, so access control is the peer uid check: apps on
   the emulator are refused, but any other process running as the shell user (or root) can request
   dumps while the agent runs. Leave the agent off on emulators where untrusted code runs as shell

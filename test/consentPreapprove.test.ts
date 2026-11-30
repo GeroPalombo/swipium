@@ -33,6 +33,7 @@ const {
   requireConsent,
   consumeConsent,
   requestConsentDecision,
+  requestInlineConsent,
   runWithConsentScope,
   setElicitationProvider,
   approvalMechanismFor,
@@ -41,6 +42,7 @@ const {
 const { createServer } = await import('../src/server.js');
 const { DESTRUCTIVE } = await import('../src/tools/appControl.js');
 const { WDA_XCODEBUILD_ACTIONS } = await import('../src/tools/wda.js');
+const { DUMPER_CONSENT_ACTION } = await import('../src/drivers/androidDumper.js');
 const { buildTestThisPreflight } = await import('../src/services/preflight.js');
 const { setDriverFactoryForTests } = await import('../src/session/attach.js');
 type Driver = import('../src/drivers/Driver.js').Driver;
@@ -168,7 +170,47 @@ describe('parseConsentPreapproval: exact action names only', () => {
     // from the source lists so a new destructive / xcodebuild action cannot drift.
     for (const a of DESTRUCTIVE) found.add(`app_${a}`);
     for (const a of WDA_XCODEBUILD_ACTIONS) found.add(`wda_${a}`);
+    // Inline consent (requestInlineConsent): the opt-in Android dumper's jar push.
+    found.add(DUMPER_CONSENT_ACTION);
     expect([...found].sort()).toEqual([...CONSENT_ACTIONS].sort());
+  });
+});
+
+describe('requestInlineConsent (a consent inside a tool call, no re-call)', () => {
+  const req = { action: 'android_dumper_push', risk: 'low' as const, explain: 'push', exactCommand: 'adb push x y' };
+  afterEach(() => {
+    delete process.env.SWIPIUM_CONSENT_PREAPPROVE;
+    vi.restoreAllMocks();
+  });
+
+  it('is unavailable outside a call with an elicitation route (never a client assertion)', async () => {
+    expect(await requestInlineConsent(req)).toMatchObject({ approved: false, outcome: 'unavailable' });
+    expect(await runWithConsentScope('s1', () => requestInlineConsent(req))).toMatchObject({ approved: false, outcome: 'unavailable' });
+  });
+
+  it('operator pre-approval wins without prompting, with the warn audit line', async () => {
+    process.env.SWIPIUM_CONSENT_PREAPPROVE = 'android_dumper_push';
+    const spy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const provider = vi.fn(async () => 'declined' as const);
+    expect(await runWithConsentScope(undefined, () => requestInlineConsent(req), { provider })).toEqual({
+      approved: true,
+      mechanism: 'operator-policy',
+    });
+    expect(provider).not.toHaveBeenCalled();
+    expect(spy.mock.calls.map((c) => String(c[0])).some((l) => l.includes('"action":"android_dumper_push"'))).toBe(true);
+  });
+
+  it('asks through the call route: approved, declined, failed prompt', async () => {
+    const ask = (provider: () => Promise<'approved' | 'declined' | 'unavailable'>) =>
+      runWithConsentScope(undefined, () => requestInlineConsent(req), { provider });
+    expect(await ask(async () => 'approved')).toEqual({ approved: true, mechanism: 'elicitation' });
+    expect(await ask(async () => 'declined')).toMatchObject({ approved: false, outcome: 'declined' });
+    expect(await ask(async () => 'unavailable')).toMatchObject({ approved: false, outcome: 'unavailable' });
+    expect(
+      await ask(async () => {
+        throw new Error('transport closed');
+      }),
+    ).toMatchObject({ approved: false, outcome: 'cancelled', failure: 'transport closed' });
   });
 });
 

@@ -60,11 +60,21 @@ interface PendingConsent {
 // (src/server.ts) so every consent-gated tool is session-bound with zero per-tool changes.
 // `refused`: a consentId this call supplied that consumeConsent could not apply; the next
 // requireConsent of the same call reports it (consentNote) instead of silently replacing it.
-const consentScope = new AsyncLocalStorage<{ sessionId?: string; refused?: { consentId: string; reason: string } }>();
+// `elicitation`: how to reach the calling client's human from INSIDE the call (2025-era instances
+// whose client may support elicitation/create); used only by requestInlineConsent.
+const consentScope = new AsyncLocalStorage<{
+  sessionId?: string;
+  refused?: { consentId: string; reason: string };
+  elicitation?: ElicitationContext;
+}>();
 
-/** Run `fn` as part of a tool call made in `sessionId` (undefined = no session). */
-export function runWithConsentScope<T>(sessionId: string | undefined, fn: () => T): T {
-  return consentScope.run({ sessionId: typeof sessionId === 'string' && sessionId ? sessionId : undefined }, fn);
+/** Run `fn` as part of a tool call made in `sessionId` (undefined = no session). `elicitation` is
+ *  the call's out-of-band prompt route for requestInlineConsent (omitted on 2026-07-28 instances). */
+export function runWithConsentScope<T>(sessionId: string | undefined, fn: () => T, elicitation?: ElicitationContext): T {
+  return consentScope.run(
+    { sessionId: typeof sessionId === 'string' && sessionId ? sessionId : undefined, ...(elicitation ? { elicitation } : {}) },
+    fn,
+  );
 }
 
 function currentConsentSession(): string | undefined {
@@ -122,6 +132,7 @@ function forget(consentId: string): void {
 /** Every ConsentRequest.action a tool can mint (test/consentPreapprove.test.ts keeps this in sync
  *  with the requireConsent call sites). SWIPIUM_CONSENT_PREAPPROVE accepts only these names. */
 export const CONSENT_ACTIONS = [
+  'android_dumper_push',
   'app_clear_data',
   'app_fresh_start',
   'automation_project_write',
@@ -157,6 +168,7 @@ export interface ConsentActionTier {
 
 /** Code-level risk tier per consent action (every action must be classified). */
 export const CONSENT_ACTION_TIERS: Readonly<Record<ConsentAction, ConsentActionTier>> = {
+  android_dumper_push: { runsCode: false }, // Swipium's own shipped dex jar, never repo- or model-chosen
   app_clear_data: { runsCode: false },
   app_fresh_start: { runsCode: false },
   automation_project_write: { runsCode: false }, // writes generated files, never runs them
@@ -731,4 +743,71 @@ function recordMechanism(consentId: string, mechanism: ApprovalMechanism): void 
 /** Test/diagnostic view of the pending-challenge map size (bounded by CONSENT_PENDING_CAP). */
 export function pendingConsentCount(): number {
   return pending.size;
+}
+
+export type InlineConsentOutcome =
+  | { approved: true; mechanism: 'elicitation' | 'operator-policy' }
+  | {
+      approved: false;
+      /** declined / cancelled: the prompt was answered (or dismissed); unavailable: nobody could be
+       *  asked (no pre-approval, and this call has no elicitation route or the client lacks it). */
+      outcome: 'declined' | 'cancelled' | 'unavailable';
+      reason: string;
+      elapsedMs?: number;
+      /** Set when the prompt itself failed (timeout, transport error, aborted call). */
+      failure?: string;
+    };
+
+/**
+ * Consent for a privileged step INSIDE a tool's work that must never fail the tool (the opt-in
+ * Android dumper's jar push, android_dumper_push): there is no requiresConsent envelope and no
+ * re-call, so there is no 'client-assertion' path either. The model can never approve it.
+ *  1. operator pre-approval (SWIPIUM_CONSENT_PREAPPROVE + tiers): approved, logged at warn with the
+ *     exact command (as operatorPolicyDecision);
+ *  2. the calling tool call's elicitation route (runWithConsentScope; 2025-era instances whose
+ *     client advertises form elicitation): a real out-of-band prompt;
+ *  3. otherwise 'unavailable': the caller takes its no-write fallback.
+ * The caller decides what to remember (e.g. once per device per process).
+ */
+export async function requestInlineConsent(req: ConsentRequest): Promise<InlineConsentOutcome> {
+  if (operatorPolicyCovers(req).approved) {
+    log('warn', `consent approved by operator policy (${PREAPPROVE_ENV}), no prompt shown`, {
+      action: req.action,
+      risk: req.risk,
+      ...commandAudit(req),
+    });
+    return { approved: true, mechanism: 'operator-policy' };
+  }
+  const ctx = consentScope.getStore()?.elicitation;
+  const provider = ctx?.provider ?? elicitationProvider;
+  const unavailable = {
+    approved: false as const,
+    outcome: 'unavailable' as const,
+    reason: `no consent prompt available for "${req.action}" (the client does not support MCP elicitation here) and ${PREAPPROVE_ENV} does not list it`,
+  };
+  if (!ctx || !provider) return unavailable;
+  const startedAt = Date.now();
+  let answer: ElicitationAnswer;
+  let failure: string | undefined;
+  try {
+    answer = await provider(req, ctx);
+  } catch (e) {
+    answer = 'cancelled';
+    failure = e instanceof Error ? e.message : String(e);
+  }
+  const elapsedMs = Date.now() - startedAt;
+  if (answer === 'unavailable') return unavailable;
+  if (answer === 'approved') return { approved: true, mechanism: 'elicitation' };
+  return {
+    approved: false,
+    outcome: answer,
+    elapsedMs,
+    ...(failure !== undefined ? { failure } : {}),
+    reason:
+      answer === 'declined'
+        ? `User declined "${req.action}" in the consent prompt`
+        : failure !== undefined
+          ? `Consent prompt for "${req.action}" failed before anyone answered (${failure})`
+          : `Consent prompt for "${req.action}" was dismissed or not answered`,
+  };
 }
