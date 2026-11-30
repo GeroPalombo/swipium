@@ -14,7 +14,7 @@ A CI pipeline built on Swipium has three parts, and only one of them needs an ag
 | --- | --- | --- |
 | Boot an emulator, build the app, install it | No | Your CI (for example `reactivecircus/android-emulator-runner`, Gradle, `adb install`) |
 | **Drive the app and decide what to check** | **Yes** | An MCP client running an LLM (for example Claude Code headless, `claude -p`) that calls Swipium tools and ends with `qa_report` |
-| Render the HTML report, JUnit and the summary, and fail the job on the release gate | No | `npx swipium report …`: a deterministic CLI with no device and no LLM |
+| Render the HTML report, JUnit and the summary, and fail the job on the release gate | No | `swipium report …`: a deterministic CLI with no device and no LLM |
 
 Swipium is an MCP server, not a test runner. Without an MCP client calling its tools, nothing
 exercises the app, and there is no standalone command that runs flows. To replay the same steps on
@@ -90,7 +90,8 @@ Prerequisites:
   your project.
 - `ANTHROPIC_API_KEY` is a repository secret. Claude Code uses it for the agent step, and
   `--bare` requires an API key rather than a subscription login.
-- Claude Code v2.1.259 or later, for `--permission-prompts`. `npm install -g` installs the latest.
+- Claude Code v2.1.259 or later, for `--permission-prompts`. The recipe installs
+  `@anthropic-ai/claude-code@2`, the latest 2.x release.
 - React Native and Expo projects: `qa_prepare_target` expects Metro to be serving before it
   launches the app. In CI, build a variant with the JS bundle embedded (for example a release build
   signed with a debug key), and add `allowLaunchWithoutMetro: true` to the `qa_prepare_target` call
@@ -117,19 +118,28 @@ jobs:
       APK: app/build/outputs/apk/debug/app-debug.apk
       APP_ID: com.example.app # your applicationId
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with: { distribution: temurin, java-version: '17' }
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with: { node-version: '24' } # Swipium needs Node.js 22.12 or newer
+
+      # One pinned install serves the MCP server and every report step below. Bump the version
+      # on purpose (read the CHANGELOG upgrade notes first) instead of taking whatever is latest.
+      - name: Install Swipium
+        run: npm install -g swipium@2.4.1
 
       - name: Build debug APK
         run: ./gradlew assembleDebug
 
+      # Pinned to major 2 (2.1.259 or later is needed), so a new major can't change the flags
+      # swipium-agent.sh uses without notice. Pin an exact version for fully repeatable runs.
       - name: Install Claude Code
-        run: npm install -g @anthropic-ai/claude-code
+        run: npm install -g @anthropic-ai/claude-code@2
 
       # Hardware acceleration for the emulator (from the android-emulator-runner README).
       - name: Enable KVM
@@ -155,11 +165,11 @@ jobs:
       # Everything below is deterministic: no emulator, no LLM.
       - name: Swipium JUnit
         if: always()
-        run: npx -y swipium report --latest --format junit --out swipium/junit.xml
+        run: swipium report --latest --format junit --out swipium/junit.xml
 
       - name: Swipium job summary
         if: always()
-        run: npx -y swipium report --latest --format github-summary >> "$GITHUB_STEP_SUMMARY"
+        run: swipium report --latest --format github-summary >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish JUnit
         if: always() && hashFiles('swipium/junit.xml') != ''
@@ -172,7 +182,7 @@ jobs:
       # are pixels and are NOT redacted. Drop these two steps for apps that show real secrets on screen.
       - name: Swipium HTML report
         if: ${{ !cancelled() }}
-        run: npx -y swipium report --latest --format html --out swipium-report.html
+        run: swipium report --latest --format html --out swipium-report.html
 
       # archive: false uploads the file as is (no zip). The artifact is named after the file,
       # swipium-report.html, which is what the job summary points at.
@@ -187,7 +197,7 @@ jobs:
       # Last step, so every report above is published before the job fails. --max-age keeps a
       # persistent runner from gating on an earlier job's report.
       - name: Release gate
-        run: npx -y swipium report --latest --max-age 120 --format json --out swipium/report.json --fail-on-gate
+        run: swipium report --latest --max-age 120 --format json --out swipium/report.json --fail-on-gate
 ```
 
 `.github/scripts/swipium-agent.sh`:
@@ -201,10 +211,12 @@ set -euo pipefail
 adb wait-for-device
 adb install -r -g "$APK"
 
-# 2. Swipium as the only MCP server. SWIPIUM_REQUIRE_ELICITATION=1: an unexpected consent is
-#    refused (CONSENT_CANCELLED / CONSENT_REFUSED) instead of self-approved by the model.
+# 2. Swipium as the only MCP server, run from the pinned global install (the "Install Swipium"
+#    step), so the server and the report steps are the same version. SWIPIUM_REQUIRE_ELICITATION=1:
+#    an unexpected consent is refused (CONSENT_CANCELLED / CONSENT_REFUSED) instead of
+#    self-approved by the model.
 cat > "$RUNNER_TEMP/swipium-mcp.json" <<'JSON'
-{ "mcpServers": { "swipium": { "command": "npx", "args": ["-y", "swipium"],
+{ "mcpServers": { "swipium": { "command": "swipium", "args": [],
   "env": { "SWIPIUM_REQUIRE_ELICITATION": "1" } } } }
 JSON
 
@@ -297,7 +309,7 @@ permissions:
 # ...
       - name: Swipium SARIF (experimental)
         if: ${{ !cancelled() }}
-        run: npx -y swipium report --latest --format sarif --out swipium/results.sarif
+        run: swipium report --latest --format sarif --out swipium/results.sarif
 
       - name: Upload SARIF to code scanning
         if: ${{ !cancelled() && hashFiles('swipium/results.sarif') != '' }}
@@ -320,7 +332,7 @@ boot and install consent is `prepare_plan`, or `qa_test_this` on the booted emul
 `test_this_plan`), change the server entry in `swipium-agent.sh` to:
 
 ```json
-{ "mcpServers": { "swipium": { "command": "npx", "args": ["-y", "swipium"],
+{ "mcpServers": { "swipium": { "command": "swipium", "args": [],
   "env": { "SWIPIUM_REQUIRE_ELICITATION": "1",
            "SWIPIUM_CONSENT_PREAPPROVE": "prepare_plan,test_this_plan" } } } }
 ```

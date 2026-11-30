@@ -14,6 +14,27 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Checks whose result doesn't depend on the OS or Node version run once.
+  static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run format:check
+      - run: npm run audit:prod
+      # Builds via prepack, then lists the tarball; check-pack fails on iCloud or Finder duplicate copies.
+      - run: npm pack --dry-run
+      - run: node scripts/check-pack.mjs
+
   verify:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -38,10 +59,32 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
-      - run: npm run typecheck
-      - run: npm run lint
-      - run: npm run format:check
-      - run: npm test
-      - run: npm run audit:prod
       - run: npm run build
-      - run: npm pack --dry-run
+      - run: npm test
+
+  # Installs the packed tarball the way users get it and runs the installed CLI (no device needed).
+  package-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Pack
+        run: npm pack --pack-destination "$RUNNER_TEMP"
+      - name: Install the tarball into a temporary prefix
+        run: npm install -g --prefix "$RUNNER_TEMP/swipium-prefix" "$RUNNER_TEMP"/swipium-*.tgz
+      - name: swipium --version
+        run: |
+          expected="$(node -p "require('./package.json').version")"
+          actual="$("$RUNNER_TEMP/swipium-prefix/bin/swipium" --version)"
+          echo "installed swipium $actual"
+          test "$actual" = "$expected"
+      - name: swipium verify
+        working-directory: ${{ runner.temp }}
+        run: '"$RUNNER_TEMP/swipium-prefix/bin/swipium" verify'

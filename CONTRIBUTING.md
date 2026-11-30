@@ -23,12 +23,12 @@ Other scripts:
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint` | ESLint (flat config, typescript-eslint) |
 | `npm run format` / `format:check` | Prettier (`.prettierrc`: single quotes, 140 columns) |
-| `npm run audit:prod` | `npm audit --omit=dev --audit-level=moderate` |
+| `npm run audit:prod` | `npm audit --omit=dev --audit-level=low` |
 | `npm run verify` | Build, then `swipium verify` against `dist/` |
 | `npm run inspector` | Build, then open the MCP Inspector on the server |
-| `npm run release:check` | `typecheck`, `lint`, `format:check`, `test`, `audit:prod`, then `npm pack --dry-run` |
+| `npm run release:check` | `typecheck`, `lint`, `format:check`, `test`, `audit:prod`, `npm pack --dry-run`, then `scripts/check-pack.mjs`, which fails if the tarball would include a duplicate copy such as `server 2.js` |
 
-Run `npm run release:check` before opening a pull request. It's the same gate the release workflow runs. CI (`.github/workflows/ci.yml`) runs typecheck, lint, `format:check`, tests, the production audit, the build, and `npm pack --dry-run` on every push and pull request to `main`, on Ubuntu with Node 22, 24, and 26, Node 22.12 (the `engines` floor), and macOS with Node 24. Dependabot (`.github/dependabot.yml`) keeps the actions and npm dependencies current.
+Run `npm run release:check` before opening a pull request. It's the same gate the release workflow runs. CI (`.github/workflows/ci.yml`) runs on every push and pull request to `main`. A `static` job runs typecheck, lint, `format:check`, the production audit, `npm pack --dry-run` and the duplicate-file check once. The `verify` matrix builds and runs the tests on Ubuntu with Node 22, 24, and 26, Node 22.12 (the `engines` floor), and macOS with Node 24. A `package-smoke` job packs the tarball, installs it into a temporary prefix, and runs the installed `swipium --version` and `swipium verify`. Dependabot (`.github/dependabot.yml`) keeps the actions and npm dependencies current.
 
 Two environment notes:
 

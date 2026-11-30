@@ -11,7 +11,7 @@ repository root has a plugin marketplace (`.claude-plugin/marketplace.json`), so
 | File | What it does |
 | --- | --- |
 | `.claude-plugin/plugin.json` | Plugin manifest. |
-| `.mcp.json` | Registers the server as `npx -y swipium` with `SWIPIUM_MAX_WAIT_MS=110000`, so one `qa_test_this {waitForCompletion:true}` or `qa_job_status` call can wait up to 110 s. |
+| `.mcp.json` | Registers the server as `npx -y swipium@<version>`, pinned to the plugin's own version so the server and the skill always match, with `SWIPIUM_MAX_WAIT_MS=110000`, so one `qa_test_this {waitForCompletion:true}` or `qa_job_status` call can wait up to 110 s. |
 | `skills/swipium-qa/SKILL.md` | The agent skill: the `qa_test_this` loop, batching with `qa_flow_run {flowYaml}`, credentials via env, app-control shortcuts, and the CI CLI. |
 
 The plugin never pre-approves consent: every build, boot and install still asks you. To pre-approve
