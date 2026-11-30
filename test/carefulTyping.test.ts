@@ -85,14 +85,28 @@ describe('DirectDriver select-all clear', () => {
 
   it('waits until the focusing tap is about 0.9 s old before the select-all', async () => {
     const d = new DirectDriver('emulator-5558');
-    await d.tapXY(10, 10);
-    const t0 = Date.now();
-    await d.clearFocusedText();
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(800);
-    const t1 = Date.now();
-    await d.clearFocusedText(); // no tap since: no wait
-    // A wait would be about 900 ms; 700 leaves room for a loaded host without hiding one.
-    expect(Date.now() - t1).toBeLessThan(700);
+    // Fake timers: the wait is measured on the fake clock, so a loaded host cannot stretch it.
+    vi.useFakeTimers();
+    try {
+      await d.tapXY(10, 10);
+      adb.calls.length = 0;
+      let cleared = false;
+      const first = d.clearFocusedText().then(() => (cleared = true));
+      await vi.advanceTimersByTimeAsync(899);
+      expect(cleared).toBe(false);
+      expect(shellLines().some((l) => l.includes('keycombination'))).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await first;
+      expect(shellLines().some((l) => l.includes('keycombination'))).toBe(true);
+      // No tap since: no wait, the clear finishes without the clock moving.
+      cleared = false;
+      const second = d.clearFocusedText().then(() => (cleared = true));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(cleared).toBe(true);
+      await second;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

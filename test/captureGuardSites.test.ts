@@ -5,7 +5,7 @@
 // To cover another call site, add a row to SITES: drive the site once and return the withheld note
 // it recorded (see CaptureSiteRow in test/helpers/captureHarness.ts).
 
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -17,6 +17,13 @@ import {
   type CaptureHarness,
   type CaptureSiteRow,
 } from './helpers/captureHarness.js';
+
+// A failing flow target polls FLOW_TARGET_WAIT_MS (5 s) on the real clock before it gives up; these
+// tests only need the failure, so a short wait keeps them fast. The polling itself is unchanged.
+vi.mock('../src/core/target.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/core/target.js')>()),
+  FLOW_TARGET_WAIT_MS: 300,
+}));
 
 const { observeScreen } = await import('../src/firstRun/firstRunRunner.js');
 const { recordHealthFindings } = await import('../src/oracle/record.js');

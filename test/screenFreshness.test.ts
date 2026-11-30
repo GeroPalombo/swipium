@@ -4,7 +4,7 @@
 // - qa_visual's secure-screen gate uses the shared freshness rule: any screen change makes it re-check.
 // - A failed action, the flow clearOverlay step and qa_smoke's launch mark the stored snapshot stale.
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,6 +18,27 @@ import { settleFastAccepts } from '../src/snapshot/settle.js';
 import { runSmoke } from '../src/services/smoke.js';
 import type { Flow, FlowStep } from '../src/flows/schema.js';
 import { IME_HOP_FLOOR_MS } from '../src/core/ime.js';
+
+// When `shortBounds.on`, qa_smoke's post-launch settle and render wait get short bounds. A dump that
+// always fails otherwise runs out the real 8 s settle and the 15 s blank-tree render bound; the
+// code paths are the same, only the clock bounds shrink.
+const shortBounds = vi.hoisted(() => ({ on: false }));
+vi.mock('../src/snapshot/settle.js', async (importOriginal) => {
+  const m = await importOriginal<typeof import('../src/snapshot/settle.js')>();
+  return {
+    ...m,
+    settle: (d: Parameters<typeof m.settle>[0], o: Parameters<typeof m.settle>[1] = {}) =>
+      m.settle(d, shortBounds.on ? { ...o, timeoutMs: 300 } : o),
+  };
+});
+vi.mock('../src/snapshot/renderWait.js', async (importOriginal) => {
+  const m = await importOriginal<typeof import('../src/snapshot/renderWait.js')>();
+  return {
+    ...m,
+    waitForAppRender: (d: Parameters<typeof m.waitForAppRender>[0], o: Parameters<typeof m.waitForAppRender>[1] = {}) =>
+      m.waitForAppRender(d, shortBounds.on ? { ...o, timeoutMs: 500, pollMs: 50 } : o),
+  };
+});
 
 function newSession(fake: FakeDriver) {
   const sessions = new SessionStore();
@@ -130,7 +151,12 @@ describe('screen mutations outside qa_act', () => {
     fake.dumpXml = async () => {
       throw new Error('dump failed');
     };
-    await runSmoke(sessions, session, fake, { launch: true });
+    shortBounds.on = true;
+    try {
+      await runSmoke(sessions, session, fake, { launch: true });
+    } finally {
+      shortBounds.on = false;
+    }
     expect(freshSnapshot(session, SNAPSHOT_REUSE_MS)).toBeUndefined();
   }, 30_000);
 });
