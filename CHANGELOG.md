@@ -2,9 +2,9 @@
 
 All notable public changes to Swipium are documented here.
 
-## 2.4.1 - 2026-11-30
+## 2.5.0 - 2026-11-30
 
-Swipium 2.4.1 is a maintenance and hardening release. It updates a dependency with a security advisory, stops reading project files under `.swipium/` through symlinks, asks consent before pushing the opt-in Android dumper to a device, makes `qa_test_this` stop instead of guessing when several devices are online, and fixes the `visual_diff` policy and several report edge cases. It also fixes ten bugs in the core action loop (a failed screen read reported as success, a session-wide no-change budget, flow taps under the soft keyboard, iOS selector checks that passed when WebDriverAgent was down), cuts agent round trips (no re-read of `report.md`, poll hints with `waitMs`, a richer `qa_job_status`), and adds `swipium init claude-desktop`, `swipium init windsurf`, `swipium doctor` and `swipium verify --json`. No tools were added or removed (still 55), and no tool inputs or descriptions changed: the schema hash is unchanged (`efa954ed4ab3450d`), so a client restart is only needed to load the new server.
+Swipium 2.5.0 is a reliability and hardening release. It updates a dependency with a security advisory, stops reading project files under `.swipium/` through symlinks, asks consent before pushing the opt-in Android dumper to a device, makes `qa_test_this` stop instead of guessing when several devices are online, and fixes the `visual_diff` policy and several report edge cases. It also fixes ten bugs in the core action loop (a failed screen read reported as success, a session-wide no-change budget, flow taps under the soft keyboard, iOS selector checks that passed when WebDriverAgent was down), cuts agent round trips (no re-read of `report.md`, poll hints with `waitMs`, a richer `qa_job_status`), and adds `swipium init claude-desktop`, `swipium init windsurf`, `swipium doctor` and `swipium verify --json`. No tools were added or removed (still 55), and no tool inputs or descriptions changed: the schema hash is unchanged (`efa954ed4ab3450d`), so a client restart is only needed to load the new server.
 
 ### Upgrade checklist
 
@@ -82,7 +82,7 @@ Items tagged **You** need an action from you. Items tagged **Automatic** happen 
 
 ### Docs, packaging and CI
 
-- The CI recipe in [ci-reports.md](docs/ci-reports.md) installs a pinned `swipium@2.4.1` once and runs `swipium report` from it (it ran an unpinned `npx swipium` in every step, so the report CLI could differ from the server that wrote the session), uses the same checkout and setup-node pins as Swipium's own CI, and pins Claude Code to major 2. A test keeps the pinned version in step with the package.
+- The CI recipe in [ci-reports.md](docs/ci-reports.md) installs a pinned `swipium@2.5.0` once and runs `swipium report` from it (it ran an unpinned `npx swipium` in every step, so the report CLI could differ from the server that wrote the session), uses the same checkout and setup-node pins as Swipium's own CI, and pins Claude Code to major 2. A test keeps the pinned version in step with the package.
 - `server.json` declares the optional `SWIPIUM_TEST_USERNAME`, `SWIPIUM_TEST_OTP` (secret), `SWIPIUM_DEVICE`, `SWIPIUM_MAX_WAIT_MS`, `SWIPIUM_TOOLS`, `ANDROID_HOME` and `JAVA_HOME`, so registry-aware clients can offer them.
 - The npm package, the MCP Registry entry, the Claude Code plugin and its marketplace entry share one description and keyword set. The plugin starts `swipium@<plugin version>` instead of the latest release.
 - Docs: Claude Desktop and Windsurf setup with a PATH note for manual `npx` configs; `swipium verify` only warns about a missing prompt; `swipium init claude --apply` skips verify when Claude already has the same registration; `audit:prod` uses `--audit-level=low`.

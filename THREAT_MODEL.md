@@ -1,6 +1,6 @@
 # Swipium Threat Model
 
-Last updated: 2026-11-30 (Swipium 2.4.1)
+Last updated: 2026-11-30 (Swipium 2.5.0)
 
 This document describes what Swipium protects, where its trust boundaries are, who it defends
 against, and which controls enforce each defense. Every control listed here is implemented in the
@@ -242,7 +242,7 @@ A developer clones an untrusted repository and points Swipium at it.
   so an existing file or a planted symlink is never overwritten or followed, and only when the real
   path of the target folder is inside the real project root. The source walkers (static scan,
   code and feature index) do not follow symlinks.
-  Reads of the repo-controlled files under `.swipium/` refuse a symlink the same way (since 2.4.1;
+  Reads of the repo-controlled files under `.swipium/` refuse a symlink the same way (since 2.5.0;
   the same check, plus `O_NOFOLLOW` on the file itself), whether the link is the file, `.swipium/`
   or a folder on the way: a linked `policy.json` is treated as invalid and ignored, so every
   failure blocks and no `ciAllowMutations` entry applies (`swipium report` exits 2 on it, reports

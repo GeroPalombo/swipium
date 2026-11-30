@@ -1,4 +1,4 @@
-// Report limits under stress, through the real builders (2.4.1):
+// Report limits under stress, through the real builders (2.5.0):
 //  - step cap: a qa_note range never reaches back past the previous note when the cap dropped that
 //    note's step, and report.json ranges only point at steps it holds;
 //  - report.html image budget with big, huge-header, corrupt and missing screenshots;

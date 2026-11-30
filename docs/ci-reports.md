@@ -132,7 +132,7 @@ jobs:
       # One pinned install serves the MCP server and every report step below. Bump the version
       # on purpose (read the CHANGELOG upgrade notes first) instead of taking whatever is latest.
       - name: Install Swipium
-        run: npm install -g swipium@2.4.1
+        run: npm install -g swipium@2.5.0
 
       - name: Build debug APK
         run: ./gradlew assembleDebug

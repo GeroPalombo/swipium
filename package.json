@@ -1,7 +1,7 @@
 {
   "name": "swipium",
   "mcpName": "io.github.GeroPalombo/swipium",
-  "version": "2.4.1",
+  "version": "2.5.0",
   "private": false,
   "description": "Mobile QA on local Android Emulators and iOS Simulators: autopilot tests, evidence, reports. An MCP server that also builds app maps and generated test suites.",
   "keywords": [

@@ -2,7 +2,7 @@
   "mcpServers": {
     "swipium": {
       "command": "npx",
-      "args": ["-y", "swipium@2.4.1"],
+      "args": ["-y", "swipium@2.5.0"],
       "env": {
         "SWIPIUM_MAX_WAIT_MS": "110000"
       }

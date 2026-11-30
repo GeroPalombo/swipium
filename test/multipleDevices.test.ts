@@ -1,4 +1,4 @@
-// 2.4.1 device safety: several equally eligible emulators (or booted simulators) for the chosen
+// 2.5.0 device safety: several equally eligible emulators (or booted simulators) for the chosen
 // platform and nothing chosen (no `device`, no session-bound device, no SWIPIUM_DEVICE pin) is
 // MULTIPLE_DEVICES in qa_test_this / qa_test_feature / qa_resolve_target, never "the first one"
 // (same rule as qa_bundletool and qa_prepare_target). Exactly one eligible device, a bound session,

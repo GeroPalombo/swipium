@@ -146,7 +146,7 @@ describe('qa_status orientation', () => {
   });
 });
 
-describe('skill and bug-repro guidance (2.4.1)', () => {
+describe('skill and bug-repro guidance (2.5.0)', () => {
   it('a completed run relays reportHead; report.md only without one', () => {
     expect(SKILL_MD).toMatch(/completed: relay reportHead .*reportHtmlPath.*without reportHead \(qa_test_feature\): read report\.md/);
   });
