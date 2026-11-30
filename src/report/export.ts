@@ -6,6 +6,7 @@
 // nextStep, missingPrecondition, workflow names, …) is scrubbed with the session redactor before
 // any format escapes it, so XML/JSON/Markdown escaping can never hide a secret from redaction.
 
+import { sliceChars } from '../lib/text.js';
 import { createHash } from 'node:crypto';
 import { stableHash as contentHash } from '../lib/stableHash.js';
 import type { AutomationReadinessStandard, ReadinessLabel } from './readiness.js';
@@ -1346,13 +1347,7 @@ export function toSarif(r: ReportData, policy?: PolicyDecision, options: SarifOp
   return JSON.stringify(sarif, null, 2);
 }
 
-/** `s.slice(0, n)` that never ends on the high half of a surrogate pair (an emoji cut in two
- *  becomes U+FFFD once written as UTF-8). */
-export function sliceChars(s: string, n: number): string {
-  const end = Math.max(0, n);
-  const code = s.charCodeAt(end - 1);
-  return s.slice(0, code >= 0xd800 && code <= 0xdbff ? end - 1 : end);
-}
+export { sliceChars } from '../lib/text.js';
 
 /** Longest free-text cell in the job summary; one giant log dump must not eat the 1 MiB budget. */
 const SUMMARY_CELL_MAX = 2000;

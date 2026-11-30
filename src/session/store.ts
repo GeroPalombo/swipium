@@ -27,6 +27,7 @@ import {
 } from '../suite/secretGuard.js';
 import { mkdirPrivateSync, PRIVATE_STATE_FILE_MODE, withFileLock, writeFileAtomicSync } from '../lib/lockfile.js';
 import { log } from '../lib/logger.js';
+import { sliceChars } from '../lib/text.js';
 import { pidOwnedByLiveServer, reclaimPid } from './processRegistry.js';
 import { fixtureMetadata, rehydrateFixtures } from '../fixtures/load.js';
 import { scheduleStartupPrune } from './retention.js';
@@ -1027,8 +1028,8 @@ export class SessionStore {
       i: s.stepSeq ?? s.steps.length,
       at: step.at ?? Date.now(),
       durationMs: Math.max(0, Math.round(step.durationMs || 0)),
-      ...(step.target !== undefined ? { target: r(step.target)?.slice(0, 200) } : {}),
-      ...(step.screen !== undefined ? { screen: r(step.screen)?.slice(0, 120) } : {}),
+      ...(step.target !== undefined ? { target: sliceTo(r(step.target), 200) } : {}),
+      ...(step.screen !== undefined ? { screen: sliceTo(r(step.screen), 120) } : {}),
     };
     s.stepSeq = rec.i + 1;
     (s.steps ??= []).push(rec);
@@ -1340,4 +1341,8 @@ export class SessionStore {
       log('error', 'failed to append session to registry; it will not be reloadable after a restart', { id, dir, err: String(e) });
     }
   }
+}
+
+function sliceTo(s: string | undefined, n: number): string | undefined {
+  return s === undefined ? undefined : sliceChars(s, n);
 }
