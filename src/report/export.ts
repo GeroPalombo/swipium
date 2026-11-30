@@ -983,15 +983,19 @@ const VISUAL_STEP_KINDS = new Set(['assertImage', 'assertOcrText', 'assertDiff']
 const VISUAL_EVIDENCE_KINDS = new Set<string>(['visual_match', 'ocr_locator', 'ocr_text']);
 
 /** A failed outcome the policy token `visual_diff` may match: the failing flow step is an image
- *  template / OCR / screenshot-diff assertion, or (without step detail) Swipium's own visual or OCR
- *  evidence. assertVisible / waitForVisible failures and agent verdicts (qa_note, qa_visual assert,
+ *  template / OCR / screenshot-diff assertion (step list, or a Swipium flow note's visualStep), or
+ *  (without step detail) Swipium's own visual or OCR evidence. assertVisible / waitForVisible failures and agent verdicts (qa_note, qa_visual assert,
  *  evidence manual_review) are never visual diffs, so a warnOn:["visual_diff"] policy cannot
  *  downgrade them. */
 export function isVisualFailure(n: ReportNote): boolean {
   if (n.outcome !== 'fail') return false;
   const failedStep = n.steps?.find((s) => !s.ok);
   if (failedStep) return VISUAL_STEP_KINDS.has(failedStep.kind);
-  return n.source !== 'qa_note' && !!n.evidenceKind && VISUAL_EVIDENCE_KINDS.has(n.evidenceKind);
+  if (n.source === 'qa_note' || n.origin === 'agent') return false;
+  // qa_flow_run and qa_smoke's saved flows record no step list on the outcome, only visualStep:
+  // the deciding (failed) step was assertImage / assertOcrText / assertDiff (flows/run.ts).
+  if (n.visualStep && n.origin === 'flow') return true;
+  return !!n.evidenceKind && VISUAL_EVIDENCE_KINDS.has(n.evidenceKind);
 }
 
 /** Name of the synthetic outcome a run that tested nothing gets. */
