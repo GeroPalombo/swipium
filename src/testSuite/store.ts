@@ -20,7 +20,7 @@ import { allocateId, mergeCases, type MergeOptions, type MergeResult } from './m
 import { normalizeCase } from './generator.js';
 import { buildRunLedger, type RunLedger } from './history.js';
 import { withFileLock } from '../lib/lockfile.js';
-import { assertNoSymlinkUnder, mkdirNoFollow, writeFileAtomicNoFollow, writeFileNoFollow } from '../lib/noFollowFs.js';
+import { assertNoSymlinkUnder, mkdirNoFollow, readFileNoFollow, writeFileAtomicNoFollow, writeFileNoFollow } from '../lib/noFollowFs.js';
 
 // Re-exported: callers outside the store (export) write through the same no-follow helper.
 export { writeFileNoFollow };
@@ -95,8 +95,15 @@ function repairLoadedCase(raw: Record<string, unknown>, at: string): CanonicalTe
  *  is persisted by the next save. Nothing downstream ever sees an unsafe id. */
 export function loadSuiteChecked(root: string, appId?: string): { suite: TestSuiteFile; repairs: string[]; corrupt?: string } {
   const path = suiteJsonPath(root);
-  if (!existsSync(path)) return { suite: emptySuite(appId), repairs: [] };
-  const read = readSuiteJson(path);
+  let text: string | undefined;
+  try {
+    text = readFileNoFollow(root, path); // a symlinked test-suite.json (or .swipium/) is never followed
+  } catch (e) {
+    // Flagged like a corrupt file: readers see an empty suite, writers refuse (assertNoSymlinkUnder).
+    return { suite: emptySuite(appId), repairs: [], corrupt: e instanceof Error ? e.message : String(e) };
+  }
+  if (text === undefined) return { suite: emptySuite(appId), repairs: [] };
+  const read = parseSuiteJson(text);
   // Readers get an empty view of an unparseable file; writers (saveSuite/applyMerge) refuse it.
   if ('error' in read) return { suite: emptySuite(appId), repairs: [], corrupt: read.error };
   const parsed = read.value;
@@ -128,7 +135,15 @@ export function loadSuiteChecked(root: string, appId?: string): { suite: TestSui
 /** Parse test-suite.json. Anything but a JSON object is an error (never silently an empty suite). */
 function readSuiteJson(path: string): { value: Partial<TestSuiteFile> } | { error: string } {
   try {
-    const v: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    return parseSuiteJson(readFileSync(path, 'utf8'));
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+function parseSuiteJson(text: string): { value: Partial<TestSuiteFile> } | { error: string } {
+  try {
+    const v: unknown = JSON.parse(text);
     if (!isPlainObject(v)) return { error: 'it is not a JSON object' };
     return { value: v as Partial<TestSuiteFile> };
   } catch (e) {
@@ -216,6 +231,7 @@ export function applyMerge(root: string, incoming: CanonicalTestCase[], opts: Me
 }
 
 function applyMergeUnlocked(root: string, incoming: CanonicalTestCase[], opts: MergeOptions, appId?: string): ApplyMergeResult {
+  assertNoSymlinkUnder(root, suiteJsonPath(root)); // a linked suite is an unwritable path (ELOOP), not a corrupt one
   const { suite, repairs, corrupt } = loadSuiteChecked(root, appId);
   // Never merge into an empty stand-in for a file that exists but does not parse: that would
   // replace the user's whole suite with this run's cases.

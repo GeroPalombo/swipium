@@ -10,9 +10,10 @@
 // CLI path, not the MCP server, so writing to stdout is fine here, and defaulting to cwd is
 // fine (the no-cwd rule is for the stdio server, which has no meaningful working directory).
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { mkdirNoFollow, writeFileAtomicNoFollow } from '../lib/noFollowFs.js';
+import { isNoFollowRefusal, mkdirNoFollow, readFileNoFollow, writeFileAtomicNoFollow } from '../lib/noFollowFs.js';
+import { log } from '../lib/logger.js';
 import { scanProject, type ProjectScan } from '../context/scan.js';
 
 const FIXTURES_TEMPLATE = {
@@ -73,11 +74,19 @@ export function mergeScanIntoConfig(prev: Record<string, unknown> | null, scan: 
   return merged;
 }
 
-/** Existing config.json: `{ value }` (null when absent) or `{ error }` when it is not a JSON object. */
-function readExistingConfig(p: string): { value: Record<string, unknown> | null; error?: string } {
-  if (!existsSync(p)) return { value: null };
+/** Existing config.json: `{ value }` (null when absent) or `{ error }` when it is not a JSON object,
+ *  or `{ error, linked }` when it (or `.swipium/`) is a symlink, which is never followed. */
+function readExistingConfig(root: string, p: string): { value: Record<string, unknown> | null; error?: string; linked?: boolean } {
+  let text: string | undefined;
   try {
-    const parsed: unknown = JSON.parse(readFileSync(p, 'utf8'));
+    text = readFileNoFollow(root, p);
+  } catch (e) {
+    if (isNoFollowRefusal(e)) return { value: null, error: 'it is a symlink, which Swipium does not follow under .swipium/', linked: true };
+    return { value: null, error: e instanceof Error ? e.message : String(e) };
+  }
+  if (text === undefined) return { value: null };
+  try {
+    const parsed: unknown = JSON.parse(text);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { value: null, error: 'not a JSON object' };
     return { value: parsed as Record<string, unknown> };
   } catch (e) {
@@ -114,17 +123,19 @@ export async function runScan(args: string[]): Promise<number> {
   const fixturesPath = join(swipiumDir, 'fixtures.json');
   const flowsDir = join(swipiumDir, 'flows');
   const fixturesNote = existsSync(fixturesPath) ? 'kept existing' : 'created (empty template)';
-  const existing = readExistingConfig(configPath);
+  const existing = readExistingConfig(root, configPath);
   const keptAppId = keptConfigAppId(existing.value, scan);
   const replacedAppId = replacedScanAppId(existing.value, scan);
   const userKeys = existing.value
     ? Object.keys(existing.value).filter((k) => k !== 'scanAppId' && (!(k in scan) || (k === 'appId' && keptAppId)))
     : [];
-  const configNote = existing.error
-    ? `left unchanged: it is not valid JSON (${existing.error}); fix it and rerun`
-    : existing.value
-      ? `scan result merged${userKeys.length ? `, kept your keys: ${userKeys.join(', ')}` : ''}`
-      : 'created';
+  const configNote = existing.linked
+    ? `left unchanged and not read: ${existing.error}; replace it with a regular file and rerun`
+    : existing.error
+      ? `left unchanged: it is not valid JSON (${existing.error}); fix it and rerun`
+      : existing.value
+        ? `scan result merged${userKeys.length ? `, kept your keys: ${userKeys.join(', ')}` : ''}`
+        : 'created';
   if (write) {
     try {
       // Every write is no-follow (a cloned repo can commit .swipium/ or one of these files as a
@@ -204,12 +215,21 @@ export async function runScan(args: string[]): Promise<number> {
   return blocked ? 1 : 0;
 }
 
-/** Read a previously generated .swipium/config.json, if present. Used by qa_start_session. */
+/** Read a previously generated .swipium/config.json, if present. Used by qa_start_session.
+ *  A symlinked config.json (or `.swipium/`) is never followed: it reads as no config (null), so
+ *  none of its settings (WDA URL, OCR or mask commands, appId) apply. */
 export function loadProjectConfig(root: string): Record<string, unknown> | null {
   const p = join(root, '.swipium', 'config.json');
-  if (!existsSync(p)) return null;
+  let text: string | undefined;
   try {
-    return JSON.parse(readFileSync(p, 'utf8'));
+    text = readFileNoFollow(root, p);
+  } catch (e) {
+    if (isNoFollowRefusal(e)) log('warn', `ignoring .swipium/config.json: ${e instanceof Error ? e.message : String(e)}`);
+    return null;
+  }
+  if (text === undefined) return null;
+  try {
+    return JSON.parse(text);
   } catch {
     return null;
   }

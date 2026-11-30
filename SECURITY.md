@@ -64,9 +64,9 @@ describes the full model, including its residual risks. In short:
   consent prompt. Flows and fixtures read only `SWIPIUM_*` environment variables. The repository
   cannot pre-approve a remote WebDriverAgent; only your own `SWIPIUM_ALLOW_REMOTE_WDA` can. An
   approved script still runs with your privileges, and the refusal to run `git` guards against
-  accidents. It is not a sandbox. Swipium never writes or deletes through a symlink committed
-  under `.swipium/`, so a cloned repo can't redirect its writes or evidence pruning outside the
-  project.
+  accidents. It is not a sandbox. Swipium never reads, writes or deletes through a symlink
+  committed under `.swipium/`, so a cloned repo can't redirect its writes or evidence pruning
+  outside the project, or make it load a policy, config or flow from outside it.
 - **Redaction.** Registered secrets of 3 or more characters are redacted from text artifacts,
   reports, state and generated code. Shorter ones are not, and the artifact is marked
   `redaction: "partial"`. Screenshots and recordings are pixels and are never redacted, so a

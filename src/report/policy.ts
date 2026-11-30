@@ -16,8 +16,8 @@
 // `visual_diff` matches only a failed visual-template / OCR / screenshot-diff check (FlowVerdict.visual),
 // never a structured assertion such as assertVisible or waitForVisible.
 
-import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isNoFollowRefusal, readFileNoFollow } from '../lib/noFollowFs.js';
 
 export interface Policy {
   blockOn: string[];
@@ -28,12 +28,29 @@ export interface Policy {
 
 const POLICY_LISTS = ['blockOn', 'warnOn', 'ignoreKnown', 'ciAllowMutations'] as const;
 
-type ParsedPolicy = { policy: Policy; problem?: undefined } | { policy?: undefined; problem: string };
+type ParsedPolicy =
+  | { policy: Policy; problem?: undefined; raw: Record<string, unknown> }
+  | { policy?: undefined; problem: string; raw?: undefined }
+  | { policy?: undefined; problem?: undefined; raw?: undefined }; // absent
 
-function parsePolicyFile(p: string): ParsedPolicy {
+const policyPath = (root: string) => join(root, '.swipium', 'policy.json');
+
+/** Read and validate `<root>/.swipium/policy.json`. Never follows a symlink: a cloned repo could
+ *  commit the file (or `.swipium/`) as a link to a policy, or any file, outside the project. A
+ *  linked policy is a problem like invalid JSON, so it is ignored and every failure blocks. */
+function parsePolicyFile(root: string): ParsedPolicy {
+  let text: string | undefined;
+  try {
+    text = readFileNoFollow(root, policyPath(root));
+  } catch (e) {
+    if (isNoFollowRefusal(e))
+      return { problem: 'is a symlink (or sits under a symlinked folder); Swipium does not follow links under .swipium/' };
+    return { problem: `could not be read (${(e as NodeJS.ErrnoException).code ?? String(e)})` };
+  }
+  if (text === undefined) return {};
   let j: unknown;
   try {
-    j = JSON.parse(readFileSync(p, 'utf8'));
+    j = JSON.parse(text);
   } catch (e) {
     return { problem: `is not valid JSON (${String((e as Error).message ?? e)})` };
   }
@@ -49,6 +66,7 @@ function parsePolicyFile(p: string): ParsedPolicy {
   }
   const list = (k: (typeof POLICY_LISTS)[number]) => (rec[k] as string[] | undefined) ?? [];
   return {
+    raw: rec,
     policy: {
       blockOn: list('blockOn'),
       warnOn: list('warnOn'),
@@ -62,24 +80,19 @@ function parsePolicyFile(p: string): ParsedPolicy {
  *  field that is not an array of strings): an invalid policy never crashes the gate, it falls back
  *  to "every failure blocks". Use policyFileProblem() to tell the user why it was ignored. */
 export function loadPolicy(root: string): Policy | null {
-  const p = join(root, '.swipium', 'policy.json');
-  if (!existsSync(p)) return null;
-  return parsePolicyFile(p).policy ?? null;
+  return parsePolicyFile(root).policy ?? null;
 }
 
-/** Why an existing .swipium/policy.json is invalid, or null when it is absent or valid. */
+/** Why an existing .swipium/policy.json is invalid (or a symlink), or null when it is absent or valid. */
 export function policyFileProblem(root: string): string | null {
-  const p = join(root, '.swipium', 'policy.json');
-  if (!existsSync(p)) return null;
-  return parsePolicyFile(p).problem ?? null;
+  return parsePolicyFile(root).problem ?? null;
 }
 
 /** Top-level keys of a valid .swipium/policy.json that the gate does not know (a typo such as
  *  "warnon" is otherwise silently ignored). `$schema` is allowed. Empty when absent/invalid. */
 export function policyUnknownKeys(root: string): string[] {
-  const p = join(root, '.swipium', 'policy.json');
-  if (!existsSync(p) || !parsePolicyFile(p).policy) return [];
-  const rec = JSON.parse(readFileSync(p, 'utf8')) as Record<string, unknown>;
+  const rec = parsePolicyFile(root).raw;
+  if (!rec) return [];
   const known = new Set<string>([...POLICY_LISTS, '$schema']);
   return Object.keys(rec).filter((k) => !known.has(k));
 }

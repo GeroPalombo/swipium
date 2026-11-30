@@ -744,7 +744,10 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
         const checked = loadSuiteChecked(session.root, appId ?? undefined);
         const suite = checked.suite;
         // An unparseable file reads as an empty suite; never save that view over it.
-        if (checked.corrupt) suiteFailure(new Error(`test-suite.json does not parse (${checked.corrupt})`));
+        if (checked.corrupt)
+          suiteFailure(
+            new Error(/symlink/.test(checked.corrupt) ? checked.corrupt : `test-suite.json does not parse (${checked.corrupt})`),
+          );
         else mergedSuite = suite;
         persistentSuite = {
           totalCases: suite.cases.length,

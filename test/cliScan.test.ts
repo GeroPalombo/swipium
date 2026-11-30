@@ -2,7 +2,7 @@
 // help text documents --check/--dry-run, and has no references to a nonexistent `swipium plan`.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdtempSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -101,5 +101,20 @@ describe('swipium scan', () => {
     expect(text).toContain('scan does not edit .gitignore');
     expect(text).toMatch(/adds \.swipium\/ .*first time it writes the app map or issue ledger/);
     expect(existsSync(join(dir, '.gitignore'))).toBe(false);
+  });
+
+  it('a symlinked config.json is neither read nor written, and the output says why', async () => {
+    scanState.readiness = 'ready';
+    const dir = mkdtempSync(join(tmpdir(), 'swipium-scan-'));
+    const outside = mkdtempSync(join(tmpdir(), 'swipium-scan-outside-'));
+    writeFileSync(join(outside, 'secret.json'), '{"appId":"com.outside"}');
+    mkdirSync(join(dir, '.swipium'));
+    symlinkSync(join(outside, 'secret.json'), join(dir, '.swipium', 'config.json'));
+    const out = capture();
+    await runScan([dir]);
+    const text = out.join('');
+    expect(text).toMatch(/config\.json \(left unchanged and not read: it is a symlink/);
+    expect(text).not.toContain('com.outside');
+    expect(readFileSync(join(outside, 'secret.json'), 'utf8')).toBe('{"appId":"com.outside"}');
   });
 });

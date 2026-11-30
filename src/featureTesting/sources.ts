@@ -3,8 +3,9 @@
 // search: the latest exploration screen graph (runtime nodes) and authored flows / generated test
 // cases. Best-effort and defensive: a malformed file is skipped, never fatal.
 
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join, basename, extname } from 'node:path';
+import { listFilesNoFollow, readFileNoFollow } from '../lib/noFollowFs.js';
 import { parse as parseYaml } from 'yaml';
 import type { SerializedGraph } from '../explore/graph.js';
 import type { RuntimeScreenInput, TestCaseRef } from './featureScope.js';
@@ -47,12 +48,12 @@ export function gatherExistingTests(root: string): TestCaseRef[] {
   // .swipium/testcases/*.{yaml,yml,json} > { cases: [{ id, title }] }
   const tcDir = join(root, '.swipium', 'testcases');
   if (existsSync(tcDir)) {
-    for (const name of safeReaddir(tcDir)) {
+    for (const name of safeReaddir(root, tcDir)) {
       const ext = extname(name).toLowerCase();
       if (!['.yaml', '.yml', '.json'].includes(ext)) continue;
       const path = join(tcDir, name);
       try {
-        const text = readFileSync(path, 'utf8');
+        const text = readFileNoFollow(root, path) ?? '';
         const doc = ext === '.json' ? JSON.parse(text) : parseYaml(text);
         const cases = (doc?.cases ?? doc) as Array<{ id?: string; title?: string }> | undefined;
         if (Array.isArray(cases)) {
@@ -70,14 +71,14 @@ export function gatherExistingTests(root: string): TestCaseRef[] {
   // .swipium/flows/*.{yaml,yml} > flow name (file + `name:` field)
   const flowsDir = join(root, '.swipium', 'flows');
   if (existsSync(flowsDir)) {
-    for (const name of safeReaddir(flowsDir)) {
+    for (const name of safeReaddir(root, flowsDir)) {
       const ext = extname(name).toLowerCase();
       if (!['.yaml', '.yml'].includes(ext)) continue;
       const path = join(flowsDir, name);
       const base = basename(name, ext);
       let title = base;
       try {
-        const doc = parseYaml(readFileSync(path, 'utf8')) as { name?: string } | undefined;
+        const doc = parseYaml(readFileNoFollow(root, path) ?? '') as { name?: string } | undefined;
         if (doc?.name) title = doc.name;
       } catch {
         /* use filename */
@@ -89,9 +90,10 @@ export function gatherExistingTests(root: string): TestCaseRef[] {
   return out;
 }
 
-function safeReaddir(dir: string): string[] {
+/** Regular files in a project folder under .swipium/; a symlinked folder or entry is never followed. */
+function safeReaddir(root: string, dir: string): string[] {
   try {
-    return readdirSync(dir);
+    return listFilesNoFollow(root, dir);
   } catch {
     return [];
   }

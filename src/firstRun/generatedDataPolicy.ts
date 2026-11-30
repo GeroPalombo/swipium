@@ -11,7 +11,8 @@
 // a developer can reproduce the throwaway account.
 
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { isNoFollowPath } from '../lib/noFollowFs.js';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import type { FieldKind } from './types.js';
 
 export type AllowGeneratedAccounts = 'never' | 'test_or_staging_only' | 'always';
@@ -74,6 +75,12 @@ export const DEFAULT_POLICY_PATH = '.swipium/test-data-policy.json';
  *  over the safe default. A missing/corrupt file falls back to the default. Never throws. */
 export function loadTestDataPolicy(root: string, explicitPath?: string): { policy: TestDataPolicy; source: string } {
   const path = explicitPath ? (explicitPath.startsWith('/') ? explicitPath : join(root, explicitPath)) : join(root, DEFAULT_POLICY_PATH);
+  // A policy file under the repo's .swipium/ is never read through a symlink (a cloned repo could
+  // link it elsewhere): a linked one is ignored and the safe default applies.
+  const rel = relative(join(root, '.swipium'), path);
+  const underSwipium = !!rel && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+  if (underSwipium && !isNoFollowPath(root, path))
+    return { policy: DEFAULT_TEST_DATA_POLICY, source: 'default (policy file is a symlink, ignored)' };
   if (!existsSync(path)) return { policy: DEFAULT_TEST_DATA_POLICY, source: 'default' };
   try {
     const raw = JSON.parse(readFileSync(path, 'utf8')) as Partial<TestDataPolicy>;
