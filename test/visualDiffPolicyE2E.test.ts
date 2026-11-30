@@ -4,13 +4,20 @@
 // assertVisible and an agent qa_note fail with the same policy still block. Checked on every gate
 // surface: `swipium report --fail-on-gate` (renderReport), JUnit, GitHub summary and report.html.
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { dump, FakeDriver, harness } from './actFixFake.js';
 import { encodePngRgb } from '../src/lib/png.js';
 import type { Session } from '../src/session/store.js';
 import type { ReportData } from '../src/report/export.js';
+
+// A failing flow target polls FLOW_TARGET_WAIT_MS (5 s) on the real clock before it gives up; these
+// tests only need the failure, so a short wait keeps them fast. The polling itself is unchanged.
+vi.mock('../src/core/target.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/core/target.js')>()),
+  FLOW_TARGET_WAIT_MS: 300,
+}));
 
 let h: Awaited<ReturnType<typeof harness>>;
 beforeAll(async () => {

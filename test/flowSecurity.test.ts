@@ -7,13 +7,20 @@
 //  - image templates / baselines outside the project root are refused.
 //  - qa_flow_run merges stored session inputs; a failed run points at qa_flow_repair.
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
 import { McpServer, InMemoryTransport } from '@modelcontextprotocol/server';
 import type { CallToolResult } from '@modelcontextprotocol/server';
+
+// A failing flow target polls FLOW_TARGET_WAIT_MS (5 s) on the real clock before it gives up; these
+// tests only need the failure, so a short wait keeps them fast. The polling itself is unchanged.
+vi.mock('../src/core/target.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/core/target.js')>()),
+  FLOW_TARGET_WAIT_MS: 300,
+}));
 
 process.env.HOME = mkdtempSync(join(tmpdir(), 'swipium-flowsec-home-'));
 process.env.SWIPIUM_DISABLE_DEVICE_DISCOVERY = '1';

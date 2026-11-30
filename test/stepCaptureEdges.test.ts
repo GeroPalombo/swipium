@@ -4,10 +4,11 @@
 //  - an OVERLAY_OBSTRUCTION refusal captures nothing;
 //  - a qa_act failure before any settle (no fresh tree) re-checks the screen for a secure field.
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { dump, FakeDriver, harness, structured, textOf, type NodeSpec } from './actFixFake.js';
 import { TRANSPORT_FAILURE_CODES, type Session, type StepRecord } from '../src/session/store.js';
 import type { NativeSelectorStrategy } from '../src/drivers/Driver.js';
+import { captureFailedStepEvidence, DEFAULT_STEP_CAPTURE_TIMEOUT_MS, setStepCaptureTimeoutMsForTests } from '../src/lib/steps.js';
 
 let h: Awaited<ReturnType<typeof harness>>;
 beforeAll(async () => {
@@ -93,15 +94,46 @@ describe('flow failure capture on a hung device', () => {
       session.lastSnapshot = undefined; // no cached tree: the guard has to dump
       throw new Error('boom: tap rejected by the app');
     };
-    const t0 = Date.now();
-    const run = structured(await h.call('qa_flow_run', { sessionId: id, flowYaml: 'name: hung\nsteps:\n  - tap: "Sign in"\n' }));
-    expect(Date.now() - t0).toBeLessThan(15_000);
-    expect(run.passed).toBe(false);
-    const st = (session.steps ?? []).find((x) => x.source === 'flow' && x.result === 'failed')!;
-    expect(st.screenshotSkipped).toBe('screenshot timed out');
-    expect(st.screenshotUri).toBeUndefined();
-    expect(fake.shots).toBe(0);
+    // The real 5 s cap is proven with fake timers below; here a short cap keeps the end-to-end path fast.
+    setStepCaptureTimeoutMsForTests(100);
+    try {
+      const t0 = Date.now();
+      const run = structured(await h.call('qa_flow_run', { sessionId: id, flowYaml: 'name: hung\nsteps:\n  - tap: "Sign in"\n' }));
+      expect(Date.now() - t0).toBeLessThan(15_000);
+      expect(run.passed).toBe(false);
+      const st = (session.steps ?? []).find((x) => x.source === 'flow' && x.result === 'failed')!;
+      expect(st.screenshotSkipped).toBe('screenshot timed out');
+      expect(st.screenshotUri).toBeUndefined();
+      expect(fake.shots).toBe(0);
+    } finally {
+      setStepCaptureTimeoutMsForTests();
+    }
   }, 30_000);
+
+  it('the default 5 s capture cap: a hung guard dump withholds only once it elapses', async () => {
+    const { fake, session } = await start();
+    session.lastSnapshot = undefined; // no cached tree: the guard has to dump
+    fake.dumpXml = () => new Promise<string>(() => undefined);
+    const st = h.sessions.addStep(session, { durationMs: 1, source: 'flow', action: 'tap', result: 'failed' });
+    vi.useFakeTimers();
+    try {
+      let done = false;
+      const p = captureFailedStepEvidence(h.sessions, session, fake, st.i, { failureCode: 'ELEMENT_NOT_FOUND', label: 'hung' }).then(() => {
+        done = true;
+      });
+      await vi.advanceTimersByTimeAsync(DEFAULT_STEP_CAPTURE_TIMEOUT_MS - 1);
+      expect(done).toBe(false);
+      expect(st.screenshotSkipped).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      await p;
+      expect(DEFAULT_STEP_CAPTURE_TIMEOUT_MS).toBe(5000);
+      expect(st.screenshotSkipped).toBe('screenshot timed out');
+      expect(st.screenshotUri).toBeUndefined();
+      expect(fake.shots).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('qa_act failure evidence edges', () => {
