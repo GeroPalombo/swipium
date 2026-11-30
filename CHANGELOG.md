@@ -2,6 +2,55 @@
 
 All notable public changes to Swipium are documented here.
 
+## 2.4.1 - 2026-11-30
+
+Swipium 2.4.1 is a maintenance and hardening release. It updates a dependency with a security advisory, stops reading project files under `.swipium/` through symlinks, asks consent before pushing the opt-in Android dumper to a device, makes `qa_test_this` stop instead of guessing when several devices are online, and fixes the `visual_diff` policy and several report edge cases. No tools were added or removed (still 55), and no tool inputs or descriptions changed: the schema hash is unchanged (`efa954ed4ab3450d`), so a client restart is only needed to load the new server.
+
+### Upgrade checklist
+
+Items tagged **You** need an action from you. Items tagged **Automatic** happen on their own and are listed so they don't surprise you.
+
+1. **You (several emulators or simulators online):** `qa_test_this`, `qa_test_feature` and `qa_resolve_target` no longer pick the first device when several online emulators (or booted simulators) fit the platform and none is chosen. They return `MULTIPLE_DEVICES`, listing each candidate (serial or UDID with its AVD or simulator name). Pass `device` or set `SWIPIUM_DEVICE`. One eligible device, a bound session, a pin, or a platform that leaves one candidate work as before.
+2. **You (repos whose `.swipium/` files are symlinks):** `policy.json`, `config.json`, `fixtures.json`, `test-suite.json`, flows and the other project-controlled files under `<project>/.swipium/` are no longer read through a symlink (the file, `.swipium/` itself or any folder on the way). A linked `policy.json` is ignored as invalid, so every failure blocks and `swipium report` exits 2. Replace the links with regular files.
+3. **You (`SWIPIUM_ANDROID_DUMPER=agent`):** pushing the dumper jar to a device now needs the consent `android_dumper_push`, asked once per device per server process. On clients without elicitation, and on protocol 2026-07-28 connections, add it to `SWIPIUM_CONSENT_PREAPPROVE` (`swipium init claude --trust-local` does). Without consent, dumps use `uiautomator dump` and one warning is logged; no action fails.
+4. **You (policies with `warnOn: ["visual_diff"]`):** a failed `assertImage`, `assertOcrText` or `assertDiff` in `qa_flow_run`, or in a saved flow replayed by `qa_smoke`, is now warned instead of blocking, as documented. A run that blocked on one can now pass the gate.
+5. **Automatic:** a second session on the same Android emulator in the same server is warned about, as on iOS.
+
+### Security
+
+- `fast-xml-parser` 5.12.1 fixes [GHSA-474x-hrwr-fgx4](https://github.com/advisories/GHSA-474x-hrwr-fgx4) (quadratic CPU on unterminated stop-node tags). Swipium parses UI dumps that come from the app on the device with it. `release:check` now fails on low-severity production advisories too.
+- **No symlink following on reads under `.swipium/`.** 2.3.5 closed writes; reads still followed links, so a cloned repo could make Swipium load a policy or read a file from outside the project. Reads now use the same no-follow check (see the upgrade checklist):
+  - a linked `policy.json` is invalid and ignored (strictest behaviour), with the existing "policy.json was ignored" notice;
+  - a linked `config.json` or `fixtures.json` reads as absent, `qa_start_session` warns about it, and `swipium scan` leaves a linked `config.json` unread and unchanged;
+  - a linked `test-suite.json` reads as an empty suite flagged in the report and is never written;
+  - a linked flow under `.swipium/flows` is refused with `UNSAFE_ACTION_REFUSED` and skipped by flow discovery and `qa_smoke`;
+  - linked page objects, POM tests, state profiles, `test-data-policy.json` and `issues/policy.json` are not read (the policies fall back to their defaults).
+  Swipium's own generated data under `.swipium/` (app map, issue log, explore memory, run history) is still read through a link ([Threat Model](THREAT_MODEL.md)).
+- **Android dumper consent:** the jar push is gated by `android_dumper_push` (risk low). It is approved only by `SWIPIUM_CONSENT_PREAPPROVE` or an out-of-band elicitation prompt, never by a `requiresConsent` re-call, so the model can't approve it. Nothing is pushed or asked when an agent is already running or the device already holds a byte-identical jar (sha256). This closes the 2.3.0 known issue.
+
+### Device selection
+
+- `MULTIPLE_DEVICES` from `qa_test_this`, `qa_test_feature` and `qa_resolve_target` (upgrade checklist item 1). The next steps give one ready-to-run call per candidate, and `qa_resolve_target` lists them in `targetPlan.candidates`. A `qa_test_feature` session whose bound device went offline, with several emulators online, gets the same error instead of moving to the first one. The `MULTIPLE_DEVICES` recovery text now names `device` and `SWIPIUM_DEVICE`.
+- `qa_prepare_target`, `qa_test_this` and `qa_test_feature` warn when another live session in the same server is bound to the same Android emulator, and record it as a workaround. Sessions in two different Swipium servers are still not detected.
+
+### Fixed
+
+- **`visual_diff` policy:** in 2.4.0 the gate looked for a step list that flow outcomes never record, so a failed visual check in `qa_flow_run` or a `qa_smoke` saved flow still blocked under `warnOn: ["visual_diff"]` in every surface (`--fail-on-gate`, JUnit, GitHub summary, SARIF, report.html). It now reads the flow's visual-step flag. A failing `assertVisible` or `waitForVisible`, and an agent's `qa_note` fail, still block. This closes the 2.3.5 known issue.
+- **`qa_note` step range after the 500-step cap:** when the cap had dropped the previous note's step, a note's range reached back to the oldest surviving step, so a later pass could be marked `contradicted` by an earlier workflow's failures and linked to its screenshots. The previous note's end is now read from the session's notes.
+- **`report.json` `stepRange`:** an outcome's range covers only steps the timeline still holds after the cap, and is left out when none are left, so it never points at a dropped step.
+- **Emoji cut in half:** `report.md`, the `qa_test_this` report head, GitHub summary cells, and step `target` and `screen` labels no longer end a shortened string on half of an emoji (or any character outside the Basic Multilingual Plane), which showed as a replacement character.
+- **GitHub summary:** a summary cut at the 900 KB cap still ends with `Full report: the swipium-report.html artifact of this run`.
+- **JUnit:** naming thousands of cases that share a workflow name is no longer quadratic.
+
+### Dependencies
+
+- `@modelcontextprotocol/client` and `@modelcontextprotocol/server` 2.4.0, `fast-xml-parser` 5.12.1, `eslint` 10.16, `prettier` 3.10.1, `typescript-eslint` 8.74, `vitest` 4.1.12, `@types/node` 22.20.7. Dependabot no longer proposes `@types/node` majors, which must track the oldest supported Node (22.12).
+
+### Known issues
+
+- The 2.3.0 known issues not listed as fixed in 2.3.5, 2.4.0 or this release still apply. "Picks the first emulator", "two sessions on one Android device are not detected" (same server) and "the dumper jar push has no consent prompt" are fixed; sessions in two Swipium servers on one device are still not detected.
+- Thumbnailing a screenshot near the 40-megapixel cap for `report.html` takes about 1 s. Device screenshots (about 3 megapixels) are not affected.
+
 ## 2.4.0 - 2026-11-01
 
 Swipium 2.4.0 is about reports. Every session now gets one self-contained `report.html` that a human can open offline in a browser, with the verdict first, then each failure with its screenshot, failing step and log tail, then outcomes, a step timeline and the artifacts. Every outcome points at evidence Swipium captured itself: `qa_note` pass and fail notes take a checkpoint screenshot and link the steps they cover, and failed steps keep a screenshot and UI dump. `report.md` for the agent is now at most 2 KB, the CI recipe uploads that one HTML file instead of the whole runs folder, and JUnit, SARIF and the GitHub summary were reworked so they say what actually happened. No tools were added or removed (still 55), and no tool inputs changed. Work through the upgrade checklist: some CI verdicts change.
@@ -74,8 +123,6 @@ Items tagged **You** need an action from you. Items tagged **Automatic** happen 
 - Markdown export: the missing space after the finding kind is back, and the Workflows table has an Evidence column.
 - `qa_report` called again with no new activity no longer folds the suite, the issue ledger or the app map a second time (no duplicate run history or issue events).
 - The release risk and fail counts used every attempt while the gate used one; both now use the latest attempt.
-
-## 2.3.5 - 2026-10-19
 
 ## 2.3.5 - 2026-10-19
 
