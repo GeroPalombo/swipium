@@ -13,6 +13,9 @@
 //
 // Fast accept (Android `direct` only): the FIRST post-action dump is accepted as settled when it
 // differs from the pre-action fingerprint and shows no busy markers. Otherwise the 2-dump confirm runs.
+//
+// A settle where no dump succeeded throws the last dump error: an empty result would read as a
+// screen where every element disappeared.
 
 import type { Driver } from '../drivers/Driver.js';
 import { CancelledError, currentSignal, isAbortError, sleepOrCancel } from '../lib/abortScope.js';
@@ -22,7 +25,7 @@ import { parseSnapshot, type ParsedSnapshot, type RawNode } from './parse.js';
 export interface SettleResult {
   xml: string;
   settled: boolean;
-  /** The parsed final dump (undefined when nothing could be dumped / parsed). */
+  /** The parsed final dump (undefined when the last dump could not be parsed). A settle where no dump succeeded throws instead. */
   parsed?: ParsedSnapshot;
   /** True when the first dump was accepted without a confirming second dump. */
   fastAccepted?: boolean;
@@ -111,7 +114,12 @@ export async function settle(
   let last: { fp: string; parsed?: ParsedSnapshot } = { fp: '' };
   let lastDumpMs = 0;
   let stableSince: number;
+  // A settle that never read a tree is a failed observation, not an empty screen: it throws the
+  // last dump error instead of returning an empty result.
+  let dumped = false;
+  let lastError: unknown;
   if (opts.seed?.xml) {
+    dumped = true;
     lastXml = opts.seed.xml;
     last = fingerprintXml(lastXml);
     stableSince = opts.seed.at;
@@ -119,6 +127,7 @@ export async function settle(
     const started = Date.now();
     try {
       lastXml = await driver.dumpXml(dumpOpts());
+      dumped = true;
       last = fingerprintXml(lastXml);
       if (
         driver.kind === 'direct' &&
@@ -132,7 +141,7 @@ export async function settle(
       }
     } catch (e) {
       if (cancelled(e)) throw new CancelledError();
-      /* try again in the loop */
+      lastError = e; /* try again in the loop */
     }
     lastDumpMs = Date.now() - started;
     stableSince = Date.now();
@@ -142,16 +151,18 @@ export async function settle(
     const wait = Math.min(Math.max(0, intervalMs - lastDumpMs), Math.max(0, deadline - Date.now()));
     if (cancelled()) throw new CancelledError();
     if (wait > 0) await sleepOrCancel(wait, signal);
-    if (Date.now() >= deadline && lastXml) break;
+    if (Date.now() >= deadline && dumped) break;
     const started = Date.now();
     let cur: string;
     try {
       cur = await driver.dumpXml(dumpOpts());
     } catch (e) {
       if (cancelled(e)) throw new CancelledError();
+      lastError = e;
       lastDumpMs = Date.now() - started;
       continue;
     }
+    dumped = true;
     lastDumpMs = Date.now() - started;
     const now = cur === lastXml ? last : fingerprintXml(cur);
     lastXml = cur;
@@ -163,5 +174,6 @@ export async function settle(
       stableSince = Date.now();
     }
   }
+  if (!dumped) throw lastError instanceof Error ? lastError : new Error(`UI tree dump failed: ${String(lastError ?? 'no dump')}`);
   return { xml: lastXml, settled: false, parsed: last.parsed };
 }

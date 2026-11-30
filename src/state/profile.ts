@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { isNoFollowPath } from '../lib/noFollowFs.js';
 import { isAbsolute, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { parseSnapshot } from '../snapshot/parse.js';
@@ -64,7 +65,10 @@ export function loadStateProfile(root: string, nameOrYaml: string): { profile?: 
     nameOrYaml.includes('\n') || /name\s*:/.test(nameOrYaml)
       ? []
       : [join(root, '.swipium', 'state', `${nameOrYaml}.yaml`), join(root, '.swipium', 'state', `${nameOrYaml}.yml`)];
-  const path = candidates.find((p) => existsSync(p));
+  const path = candidates.find((p) => existsSync(p) || !isNoFollowPath(root, p));
+  // Never through a symlink (a cloned repo could link .swipium/state/<name>.yaml elsewhere).
+  if (path && !isNoFollowPath(root, path))
+    return { error: `${path} is a symlink (or under a symlinked folder); Swipium does not follow links under .swipium/`, path };
   const text = path ? readFileSync(path, 'utf8') : nameOrYaml;
   try {
     const profile = parseYaml(text) as StateProfile;

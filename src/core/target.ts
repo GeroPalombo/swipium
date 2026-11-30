@@ -267,6 +267,13 @@ export async function resolveTarget(session: Session, target?: Target, opts: { w
   }
 
   if (target?.text || target?.id) {
+    // `index` picks one of several matches (0-based, screen order). Checked here, not in the schema.
+    if (target.index != null && (!Number.isInteger(target.index) || target.index < 0))
+      return {
+        error: `Invalid index ${JSON.stringify(target.index)}: index is a whole number from 0 (the first match).`,
+        failureCode: 'INVALID_ARGUMENT',
+      };
+    const seen = { matches: 0 };
     const deadline = Date.now() + (opts.waitMs ?? 0);
     // P2: a just-settled snapshot (young, no action since) is reused instead of dumping again.
     const cached = freshSnapshot(session, SNAPSHOT_REUSE_MS);
@@ -275,7 +282,7 @@ export async function resolveTarget(session: Session, target?: Target, opts: { w
       : await snapshotNow(session, session.driver!);
     let fromCache = !!cached;
     for (;;) {
-      const r = matchSelector(parsed, target);
+      const r = matchSelector(parsed, target, seen);
       if (r) return r;
       // A miss on the cached snapshot always gets one fresh dump; then poll until the deadline.
       if (!fromCache && Date.now() >= deadline) break;
@@ -284,8 +291,14 @@ export async function resolveTarget(session: Session, target?: Target, opts: { w
       fromCache = false;
     }
     const screenMismatch = target.screenSignature && screenSignatureFor(parsed) !== target.screenSignature;
+    const mismatchNote = screenMismatch ? ' (recorded screen signature differs from current screen)' : '';
+    if (target.index != null && seen.matches > 0)
+      return {
+        error: `No element matched selector ${JSON.stringify(target)}: index ${target.index} is out of range, ${seen.matches} element(s) matched (index counts from 0)${mismatchNote}.`,
+        failureCode: 'ELEMENT_NOT_FOUND',
+      };
     return {
-      error: `No element matched selector ${JSON.stringify(target)}${screenMismatch ? ' (recorded screen signature differs from current screen)' : ''}.`,
+      error: `No element matched selector ${JSON.stringify(target)}${mismatchNote}.`,
     };
   }
 
@@ -293,7 +306,11 @@ export async function resolveTarget(session: Session, target?: Target, opts: { w
 }
 
 /** Match a text/id selector on one snapshot: a point, an AMBIGUOUS_SELECTOR error, or undefined (no match). */
-function matchSelector(parsed: Pick<ParsedSnapshot, 'elements' | 'fullByRef'>, target: Target): Point | ResolveError | undefined {
+function matchSelector(
+  parsed: Pick<ParsedSnapshot, 'elements' | 'fullByRef'>,
+  target: Target,
+  seen?: { matches: number },
+): Point | ResolveError | undefined {
   const screenMismatch = target.screenSignature && screenSignatureFor(parsed) !== target.screenSignature;
   const t = target.text !== undefined ? foldText(target.text) : undefined;
   const idCands = target.id
@@ -330,6 +347,9 @@ function matchSelector(parsed: Pick<ParsedSnapshot, 'elements' | 'fullByRef'>, t
       error: `AMBIGUOUS_SELECTOR: resource-id ${target.id} matched ${cands.length} elements (${labels}); add text/class/bounds hints or an explicit index${screenMismatch ? ' (recorded screen signature differs from current screen)' : ''}.`,
     };
   }
-  const el = cands[target.index ?? 0] ?? cands[0];
+  if (seen) seen.matches = cands.length;
+  // An index past the matches is a miss (the list may still be loading), never the first match.
+  const el = cands[target.index ?? 0];
+  if (!el) return undefined;
   return { ...center(el.bounds), via: `selector(${el.ref})`, ref: el.ref, textLen: el.text?.length, secure: el.secure };
 }

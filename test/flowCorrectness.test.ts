@@ -5,6 +5,8 @@
 //  - cancellation unwinds assertNotVisible / scrollTo / seeds as CANCELLED;
 //  - the launch foreground check matches the package exactly;
 //  - waitForVisible timeoutMs:0 still checks the screen once;
+//  - a native selector check that WDA could not answer fails with its own code, never passes;
+//  - a disabled element matched by resource id is visible;
 //  - secret variable names and inline secret literals match whole words.
 
 import { describe, expect, it, vi } from 'vitest';
@@ -33,6 +35,7 @@ function xml(): string {
     `<node class="android.widget.FrameLayout" package="${PKG}" text="" resource-id="" content-desc="" bounds="[0,0][1080,1920]" clickable="false" enabled="true">` +
     `<node class="android.widget.TextView" text="Home" resource-id="${PKG}:id/title" content-desc="" bounds="[40,100][1040,180]" clickable="false" enabled="true"/>` +
     `<node class="android.widget.Button" text="Pay" resource-id="${PKG}:id/pay_button" content-desc="" bounds="[40,300][1040,400]" clickable="true" enabled="true"/>` +
+    `<node class="android.widget.Button" text="Send order" resource-id="${PKG}:id/submit" content-desc="" bounds="[40,500][1040,600]" clickable="true" enabled="false"/>` +
     `</node></hierarchy>`
   );
 }
@@ -182,6 +185,52 @@ describe('cancellation is CANCELLED, not BACKEND_UNSUPPORTED', () => {
     expect(r.failureCode).toBe('CANCELLED');
     expect(fake.swipes).toBeLessThan(8);
     expect(Date.now() - started).toBeLessThan(3000);
+  }, 20_000);
+});
+
+describe('native selector check errors keep their code', () => {
+  const failing = (err: Error) => {
+    const fake = new Fake();
+    fake.existsBySelector = async () => {
+      throw err;
+    };
+    return fake;
+  };
+
+  it('assertNotVisible fails with WDA_UNREACHABLE when WDA is down', async () => {
+    const r = await runWith(failing(new Error('fetch failed')), [{ kind: 'assertNotVisible', query: 'accessibility id=spinner' }]);
+    expect(r.passed).toBe(false);
+    expect(r.failureCode).toBe('WDA_UNREACHABLE');
+  }, 20_000);
+
+  it('assertVisible, waitForVisible and scrollTo report a rejected selector as INVALID_SELECTOR', async () => {
+    const err = () => new Error('invalid selector: WDA rejected predicate string=label === (WDA HTTP 400: bad)');
+    for (const step of [
+      { kind: 'assertVisible', query: 'predicate string=label ===' },
+      { kind: 'waitForVisible', query: 'predicate string=label ===', timeoutMs: 0 },
+      { kind: 'scrollTo', query: 'predicate string=label ===' },
+    ] as FlowStep[]) {
+      const r = await runWith(failing(err()), [step]);
+      expect(r.failureCode, step.kind).toBe('INVALID_SELECTOR');
+    }
+  }, 20_000);
+
+  it('a backend without native selectors is still BACKEND_UNSUPPORTED', async () => {
+    const r = await runWith(new Fake(), [{ kind: 'assertNotVisible', query: 'predicate string=label == "x"' }]);
+    expect(r.failureCode).toBe('BACKEND_UNSUPPORTED');
+  }, 20_000);
+});
+
+describe('resource id visibility ignores enabled', () => {
+  it('assertVisible id= passes on a disabled button', async () => {
+    const r = await runWith(new Fake(), [{ kind: 'assertVisible', query: 'id=submit' }]);
+    expect(r.passed).toBe(true);
+  }, 20_000);
+
+  it('assertNotVisible id= fails on a disabled button', async () => {
+    const r = await runWith(new Fake(), [{ kind: 'assertNotVisible', query: 'id=submit' }]);
+    expect(r.passed).toBe(false);
+    expect(r.failureCode).toBe('ASSERTION_FAILED');
   }, 20_000);
 });
 

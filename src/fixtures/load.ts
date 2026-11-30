@@ -4,16 +4,17 @@
 // field or run a seed with a broken token. state.json keeps only non-secret metadata (for reports);
 // a rehydrated session re-reads the real fixtures from <root>/.swipium/fixtures.json.
 
-import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readFileNoFollow } from '../lib/noFollowFs.js';
 import type { Fixture } from '../session/store.js';
 
-/** Load declared fixtures from <root>/.swipium/fixtures.json (best-effort, array or {fixtures:[]}). */
+/** Load declared fixtures from <root>/.swipium/fixtures.json (best-effort, array or {fixtures:[]}).
+ *  A symlinked fixtures.json (or `.swipium/`) is never followed: it reads as no fixtures. */
 export function loadProjectFixtures(root: string): Fixture[] {
-  const p = join(root, '.swipium', 'fixtures.json');
-  if (!existsSync(p)) return [];
   try {
-    const raw = JSON.parse(readFileSync(p, 'utf8'));
+    const text = readFileNoFollow(root, join(root, '.swipium', 'fixtures.json'));
+    if (text === undefined) return [];
+    const raw = JSON.parse(text);
     const arr = Array.isArray(raw) ? raw : Array.isArray(raw?.fixtures) ? raw.fixtures : [];
     return arr.filter((f: unknown) => f && typeof (f as Fixture).name === 'string') as Fixture[];
   } catch {

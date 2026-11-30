@@ -119,6 +119,10 @@ describe('MCP prompts', () => {
     expect(repro).toContain('report.md');
     expect(repro).toContain('qa_flow_run {sessionId, flowYaml}');
     expect(repro).toContain('qa_app_control');
+    // A pass/fail qa_note takes its own checkpoint screenshot: no qa_screenshot + artifactUris step.
+    expect(repro).toContain('takes its own checkpoint screenshot');
+    expect(repro).not.toContain('artifactUris');
+    expect(repro).not.toContain('qa_screenshot {sessionId, reason}');
     expect(text('swipium_full_smoke')).toContain('SWIPIUM_TEST_PASSWORD');
     for (const name of prompts.keys()) expect(text(name, { bug: 'x', feature: 'y' }), name).not.toContain('qa_explain_blocker');
   });
@@ -130,6 +134,28 @@ describe('qa_status orientation', () => {
     expect(groups.length).toBeGreaterThan(0);
     for (const g of groups) expect(Object.keys(g).sort()).toEqual(['group', 'purpose']);
     expect(orientation().firstCall.args).toMatchObject({ mode: 'execute', waitForCompletion: true });
+  });
+
+  it('nextBestAction matches firstCall, and the poll step names a waitMs value', () => {
+    for (const goal of [undefined, 'smoke'] as const) {
+      const o = orientation(goal);
+      expect(o.nextBestAction.tool).toBe(o.firstCall.tool);
+      expect(o.nextBestAction.args).toEqual(o.firstCall.args);
+    }
+    expect(orientation().polling.args.waitMs).toBeGreaterThan(0);
+  });
+});
+
+describe('skill and bug-repro guidance (2.5.0)', () => {
+  it('a completed run relays reportHead; report.md only without one', () => {
+    expect(SKILL_MD).toMatch(/completed: relay reportHead .*reportHtmlPath.*without reportHead \(qa_test_feature\): read report\.md/);
+  });
+  it('a pass/fail qa_note takes its own checkpoint: no separate qa_screenshot or artifactUris', () => {
+    expect(SKILL_MD).toContain('takes its own checkpoint screenshot');
+  });
+  it('qa_generate flow says save:true, and core mode names qa_flow_run plan', () => {
+    expect(SKILL_MD).toContain('qa_generate {sessionId, target:"flow", save:true}');
+    expect(SKILL_MD).toContain('qa_flow_run {mode:"plan", flowYaml}');
   });
 });
 
@@ -165,12 +191,19 @@ describe('swipium init claude|codex', () => {
       ['codex', '--trust-local'],
     ]) {
       const out = captureStdout();
+      const err: string[] = [];
+      vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+        err.push(String(chunk));
+        return true;
+      });
       const prev = process.exitCode;
       await runInit(argv);
       const code = process.exitCode;
       process.exitCode = prev;
       expect(code, argv.join(' ')).toBe(2);
       expect(out.join('')).not.toContain('claude mcp add');
+      expect(out.join(''), argv.join(' ')).toBe('');
+      expect(err.join(''), argv.join(' ')).toMatch(/^swipium init: .*--trust-local/);
     }
   });
 
@@ -287,10 +320,11 @@ describe('registry + plugin manifests', () => {
     expect(market.plugins).toContainEqual(expect.objectContaining({ name: 'swipium', source: './plugin' }));
   });
 
-  it('the Claude Code plugin registers the server via npx and never pre-approves consent', () => {
-    expect(json('plugin/.claude-plugin/plugin.json').name).toBe('swipium');
+  it('the Claude Code plugin registers the server via npx, pinned to its own version, and never pre-approves consent', () => {
+    const plugin = json('plugin/.claude-plugin/plugin.json') as { name: string; version: string };
+    expect(plugin.name).toBe('swipium');
     const mcp = json('plugin/.mcp.json') as { mcpServers: { swipium: { command: string; args: string[]; env: Record<string, string> } } };
-    expect(mcp.mcpServers.swipium).toMatchObject({ command: 'npx', args: ['-y', 'swipium'] });
+    expect(mcp.mcpServers.swipium).toMatchObject({ command: 'npx', args: ['-y', `swipium@${plugin.version}`] });
     expect(mcp.mcpServers.swipium.env.SWIPIUM_MAX_WAIT_MS).toBe('110000');
     expect(JSON.stringify(mcp)).not.toContain('SWIPIUM_CONSENT_PREAPPROVE');
   });

@@ -59,10 +59,11 @@ describe('settle latency', () => {
     expect(opts.every((o) => o.attempts === SETTLE_DUMP_ATTEMPTS && (o.timeoutMs ?? 0) <= 8000)).toBe(true);
   });
 
-  it('a hanging dump is bounded by the settle deadline (not 5 x 20 s)', async () => {
+  it('a hanging dump is bounded by the settle deadline (not 5 x 20 s) and fails instead of returning an empty screen', async () => {
     const d = new SlowDump('', 0, true);
-    const { r, took } = await timed(() => settle(d, { timeoutMs: 1600 }));
-    expect(r.settled).toBe(false);
+    const { r, took } = await timed(() => settle(d, { timeoutMs: 1600 }).catch((e: unknown) => e));
+    expect(r).toBeInstanceOf(Error);
+    expect(String(r)).toContain('uiautomator dump timed out');
     expect(took).toBeLessThan(2600);
   });
 

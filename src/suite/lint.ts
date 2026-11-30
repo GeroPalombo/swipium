@@ -2,8 +2,9 @@
 // brittle (coordinate-only), copy/locale-fragile (text), or dynamic-looking. Reads the generated
 // .swipium/pages/*.page.yaml; shared by the suite CLI.
 
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { listFilesNoFollow, readFileNoFollow } from '../lib/noFollowFs.js';
 import { parse as parseYaml } from 'yaml';
 import { compileTest, loadPages } from './compile.js';
 
@@ -34,12 +35,12 @@ export function lintSuitePages(root: string): SuiteLintResult {
 
   const items: SuiteLintItem[] = [];
   let pageCount = 0;
-  for (const f of readdirSync(pagesDir)) {
+  for (const f of safeList(root, pagesDir)) {
     if (!f.endsWith('.page.yaml')) continue;
     pageCount++;
     let doc: Record<string, unknown>;
     try {
-      doc = parseYaml(readFileSync(join(pagesDir, f), 'utf8')) as Record<string, unknown>;
+      doc = parseYaml(readFileNoFollow(root, join(pagesDir, f)) ?? '') as Record<string, unknown>;
     } catch (e) {
       items.push({
         page: f,
@@ -97,6 +98,15 @@ export function lintSuitePages(root: string): SuiteLintResult {
 }
 
 /** First line of a YAML parser error (it carries "at line L, column C"). */
+/** Regular files in a .swipium/ folder: a symlinked folder or entry is never followed (it is skipped). */
+function safeList(root: string, dir: string): string[] {
+  try {
+    return listFilesNoFollow(root, dir);
+  } catch {
+    return [];
+  }
+}
+
 function yamlErrorText(e: unknown): string {
   return String((e as Error)?.message ?? e).split('\n')[0];
 }
@@ -108,11 +118,11 @@ function lintSuiteTests(root: string): SuiteLintItem[] {
   if (!existsSync(testsDir)) return [];
   const items: SuiteLintItem[] = [];
   const pages = loadPages(root);
-  for (const f of readdirSync(testsDir)) {
+  for (const f of safeList(root, testsDir)) {
     if (!/\.ya?ml$/i.test(f)) continue;
     let doc: Record<string, unknown>;
     try {
-      doc = parseYaml(readFileSync(join(testsDir, f), 'utf8')) as Record<string, unknown>;
+      doc = parseYaml(readFileNoFollow(root, join(testsDir, f)) ?? '') as Record<string, unknown>;
     } catch (e) {
       items.push({
         page: f,

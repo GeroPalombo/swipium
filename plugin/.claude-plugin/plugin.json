@@ -1,7 +1,7 @@
 {
   "name": "swipium",
-  "version": "2.4.0",
-  "description": "Mobile QA on local Android Emulators and iOS Simulators: the Swipium MCP server plus the swipium-qa skill.",
+  "version": "2.5.0",
+  "description": "Mobile QA on local Android Emulators and iOS Simulators: autopilot tests, evidence, reports. The Swipium MCP server plus the swipium-qa skill.",
   "author": {
     "name": "Swipium",
     "url": "https://swipium.com"
@@ -9,5 +9,14 @@
   "homepage": "https://swipium.com",
   "repository": "https://github.com/GeroPalombo/swipium",
   "license": "MIT",
-  "keywords": ["mcp", "mobile-testing", "qa", "android-emulator", "ios-simulator", "react-native", "flutter"]
+  "keywords": [
+    "mcp",
+    "mobile-testing",
+    "qa-automation",
+    "android-emulator",
+    "ios-simulator",
+    "test-automation",
+    "react-native-testing",
+    "flutter-testing"
+  ]
 }

@@ -1,11 +1,13 @@
 // qa_start_session: resolve projectRoot (src/context/projectRoot.ts) and open a session.
 
 import { z } from 'zod';
+import { join } from 'node:path';
 import { loadProjectFixtures } from '../fixtures/load.js';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { qaOk, qaError } from '../lib/result.js';
 import { resolveProjectRoot, unresolvedProjectRootError } from '../context/projectRoot.js';
 import { loadProjectConfig } from '../cli/scan.js';
+import { isNoFollowPath } from '../lib/noFollowFs.js';
 import { SWIPIUM_VERSION, TOOL_COUNT } from '../version.js';
 import { coreToolsOnly, listedToolNames, listedToolsLabel } from '../core/capabilityGroups.js';
 import { getSchemaHash } from '../lib/schemaHash.js';
@@ -162,6 +164,16 @@ export function registerStartSession(server: McpServer, sessions: SessionStore):
       const projectConfig = loadProjectConfig(resolved.root);
       if (projectConfig && !profile && typeof projectConfig.recommendedProfile === 'string') {
         warnings.push(`swipium scan recommends profile "${projectConfig.recommendedProfile}" for this project (pass profile= to apply).`);
+      }
+
+      // Project files under .swipium/ that are symlinks are never read (a cloned repo could link
+      // them to files outside the project); say so instead of silently running without them.
+      const root = resolved.root;
+      const linked = ['config.json', 'fixtures.json', 'policy.json'].filter((f) => !isNoFollowPath(root, join(root, '.swipium', f)));
+      if (linked.length) {
+        warnings.push(
+          `.swipium/${linked.join(', .swipium/')} ${linked.length === 1 ? 'is' : 'are'} ignored: a symlink (or under a symlinked .swipium/), which Swipium does not follow. Replace with regular files to use them.`,
+        );
       }
 
       // Merge declared fixtures: project file first, then the call arg (arg can override by name).

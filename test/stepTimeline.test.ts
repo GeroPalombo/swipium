@@ -7,11 +7,18 @@
 //  - qa_note: checkpoint screenshot for pass/fail, step range, unknown artifactUris dropped with a
 //    warning before the verifiedVisually check, and a checkpoint is never "reached the app" evidence.
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { dump, FakeDriver, harness, structured, textOf, type NodeSpec } from './actFixFake.js';
 import type { Session, StepRecord } from '../src/session/store.js';
+
+// A failing flow target polls FLOW_TARGET_WAIT_MS (5 s) on the real clock before it gives up; these
+// tests only need the failure, so a short wait keeps them fast. The polling itself is unchanged.
+vi.mock('../src/core/target.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/core/target.js')>()),
+  FLOW_TARGET_WAIT_MS: 300,
+}));
 
 let h: Awaited<ReturnType<typeof harness>>;
 beforeAll(async () => {

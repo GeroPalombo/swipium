@@ -170,8 +170,11 @@ describe('prepareAndroid cancellation', () => {
     const store = new SessionStore();
     const s = store.create(root);
     const ctl = new AbortController();
-    const started = Date.now();
-    setTimeout(() => ctl.abort(), 300);
+    let abortedAt = 0;
+    setTimeout(() => {
+      abortedAt = Date.now();
+      ctl.abort();
+    }, 300);
     const res = await prepareAndroid(
       store,
       s,
@@ -180,6 +183,9 @@ describe('prepareAndroid cancellation', () => {
       { signal: ctl.signal },
     );
     expect(res).toMatchObject({ ok: false, aborted: true });
-    expect(Date.now() - started).toBeLessThan(1500);
+    // Timed from the abort, not the call start: an uncancelled 2 s poll would still have about
+    // 1.7 s to run.
+    expect(abortedAt).toBeGreaterThan(0);
+    expect(Date.now() - abortedAt).toBeLessThan(1200);
   });
 });

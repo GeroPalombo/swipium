@@ -744,7 +744,10 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
         const checked = loadSuiteChecked(session.root, appId ?? undefined);
         const suite = checked.suite;
         // An unparseable file reads as an empty suite; never save that view over it.
-        if (checked.corrupt) suiteFailure(new Error(`test-suite.json does not parse (${checked.corrupt})`));
+        if (checked.corrupt)
+          suiteFailure(
+            new Error(/symlink/.test(checked.corrupt) ? checked.corrupt : `test-suite.json does not parse (${checked.corrupt})`),
+          );
         else mergedSuite = suite;
         persistentSuite = {
           totalCases: suite.cases.length,
@@ -857,8 +860,10 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
     testOutcomes: annotateAttempts(
       outcomeEvidence(session, notes, isToolFinding).map(({ note: n, stepRange, evidence, contradicted }) => {
         const attemptKey = computeAttemptKey(n);
+        // The note's own range is replaced by the one narrowed to the timeline (or dropped).
+        const { stepRange: _ownRange, ...note } = n;
         return {
-          ...n,
+          ...note,
           ...(attemptKey ? { attemptKey } : {}),
           reason: n.reason ? redact(n.reason) : undefined,
           ...(unverifiedPassClaim && n.source === 'qa_note' && n.outcome === 'pass' ? { unverified: true } : {}),
@@ -1280,7 +1285,10 @@ export function outcomeEvidence(
         inRange.some((st) => st.result === 'failed' && (st.source === 'flow' || st.source === 'smoke')) ||
         against.some((f) => f.at >= from && f.at <= n.at);
     }
-    return { note: n, ...(stepRange ? { stepRange } : {}), evidence, contradicted };
+    // The step cap can drop steps a range covers: report only steps still in the timeline, so a
+    // range never points at a step report.json does not hold (no surviving step: no range).
+    const shown: [number, number] | undefined = inRange.length ? [inRange[0].i, inRange[inRange.length - 1].i] : undefined;
+    return { note: n, ...(shown ? { stepRange: shown } : {}), evidence, contradicted };
   });
 }
 

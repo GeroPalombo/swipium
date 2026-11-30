@@ -20,7 +20,7 @@ import { failCrashedJob } from '../jobCrash.js';
 import { hasUsableCredentials, credentialsLostOnRestart, isLoginDeclined, seedEnvCredentials } from './sessionIntent.js';
 import { currentSignal, runWithSignal, sleepOrCancel } from '../../lib/abortScope.js';
 import { jobProgressReporter } from '../../lib/progressNotify.js';
-import { defaultWaitMs, maxWaitMs, waitBudgetUsedMs } from '../../tools/jobs.js';
+import { defaultWaitMs, jobPollCall, maxWaitMs, waitBudgetUsedMs } from '../../tools/jobs.js';
 
 /** waitForCompletion window: default and cap when SWIPIUM_MAX_WAIT_MS is unset (it raises or
  *  lowers both, see tools/jobs.ts maxWaitMs). Kept under common client tool timeouts (Codex: 60 s);
@@ -231,19 +231,20 @@ export async function runExecuteMode(server: McpServer, sessions: SessionStore, 
         cur.resultText ?? `test-this ${a.mode} ${res.state ?? cur.status}.`,
         // The job's resultText is not a payload field; when it carries the inline report head, that
         // head is already a payload field (reportHead), so only the headline is copied.
-        { structuredSummary: res.reportHead ? 'headline' : 'full' },
+        // The fence leaves reportHead out: the text above already carries it.
+        res.reportHead ? { structuredSummary: 'headline', textOmit: ['reportHead'] } : { structuredSummary: 'full' },
       );
     }
     // Timed out: leave the job running and tell the agent to poll.
     return qaOk(
       { sessionId: session.id, state: 'running', mode: a.mode, jobId: job.jobId, appMapUri: a.appMapUri, timedOutWaiting: true },
-      `⏳ test-this ${a.mode} still running after the wait window. Poll qa_job_status { sessionId:"${session.id}", jobId:"${job.jobId}" }.`,
+      `⏳ test-this ${a.mode} still running after the wait window. Poll ${jobPollCall(session.id, job.jobId)}.`,
     );
   }
 
   void run;
   return qaOk(
     { sessionId: session.id, state: 'running', mode: a.mode, jobId: job.jobId, kind: job.kind, appMapUri: a.appMapUri, target: a.target },
-    `🚀 test-this ${a.mode} started as job ${job.jobId} (${a.isAndroid ? 'Android' : 'iOS'} · ${a.target.selected}). Poll qa_job_status { sessionId:"${session.id}", jobId:"${job.jobId}" } for the terminal result (state: completed | blocked | unsafe | needs_input).`,
+    `🚀 test-this ${a.mode} started as job ${job.jobId} (${a.isAndroid ? 'Android' : 'iOS'} · ${a.target.selected}). Poll ${jobPollCall(session.id, job.jobId)} for the terminal result (state: completed | blocked | unsafe | needs_input).`,
   );
 }

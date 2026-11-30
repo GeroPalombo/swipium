@@ -2,13 +2,13 @@
 
 ## Supported versions
 
-Security fixes go into the latest release only. Currently that is the 2.4.x line. Older lines,
-including 2.3.x, 2.2.x, 2.0.x and 1.5.x, receive no fixes, so upgrade to the latest release.
+Security fixes go into the latest release only. Currently that is the 2.5.x line. Older lines,
+including 2.4.x, 2.3.x, 2.2.x, 2.0.x and 1.5.x, receive no fixes, so upgrade to the latest release.
 
 | Version | Supported |
 | --- | --- |
-| 2.4.x (latest) | Yes |
-| 2.3.x and older | No |
+| 2.5.x (latest) | Yes |
+| 2.4.x and older | No |
 
 ## Reporting a vulnerability
 
@@ -64,9 +64,9 @@ describes the full model, including its residual risks. In short:
   consent prompt. Flows and fixtures read only `SWIPIUM_*` environment variables. The repository
   cannot pre-approve a remote WebDriverAgent; only your own `SWIPIUM_ALLOW_REMOTE_WDA` can. An
   approved script still runs with your privileges, and the refusal to run `git` guards against
-  accidents. It is not a sandbox. Swipium never writes or deletes through a symlink committed
-  under `.swipium/`, so a cloned repo can't redirect its writes or evidence pruning outside the
-  project.
+  accidents. It is not a sandbox. Swipium never reads, writes or deletes through a symlink
+  committed under `.swipium/`, so a cloned repo can't redirect its writes or evidence pruning
+  outside the project, or make it load a policy, config or flow from outside it.
 - **Redaction.** Registered secrets of 3 or more characters are redacted from text artifacts,
   reports, state and generated code. Shorter ones are not, and the artifact is marked
   `redaction: "partial"`. Screenshots and recordings are pixels and are never redacted, so a

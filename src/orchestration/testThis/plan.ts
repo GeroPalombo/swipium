@@ -30,6 +30,7 @@ import {
   pinnedTarget,
   sessionAvdFor,
   verifiedEmulatorSerials,
+  emulatorAvdNames,
 } from '../../session/attach.js';
 import { universalApkCachePath } from '../../artifacts/bundletool.js';
 import { ensurePrelaunchAppMap } from '../../appMap/prelaunch.js';
@@ -41,6 +42,7 @@ import type { Session, SessionStore } from '../../session/store.js';
 import { type State, type PlanStep, type TestThisInput, selToPlatform } from './types.js';
 import { runExecuteMode } from './execute.js';
 import { envCredentialsAvailable, hasUsableCredentials, rememberTestThisIntent } from './sessionIntent.js';
+import { RECOMMENDED_JOB_WAIT_MS } from '../../tools/jobs.js';
 
 export async function handleTestThis(server: McpServer, sessions: SessionStore, input: TestThisInput): Promise<CallToolResult> {
   const {
@@ -378,7 +380,13 @@ export async function handleTestThis(server: McpServer, sessions: SessionStore, 
     preferRealDevice: false,
     artifactPlatform,
     artifactInstallTargets: art.best?.installableOn,
-    android: { online: onlineAll, avds, emulators },
+    // Several emulators and nothing chosen is MULTIPLE_DEVICES: name each candidate by its AVD.
+    android: {
+      online: onlineAll,
+      avds,
+      emulators,
+      ...(!requestedDevice && emulators.length > 1 ? { avdNames: await emulatorAvdNames(emulators) } : {}),
+    },
     ios: {
       bootedSimulators: sims.filter((s) => s.state === 'Booted').map((s) => ({ udid: s.udid, name: s.name })),
       availableSimulators: sims.filter((s) => s.state !== 'Booted').map((s) => ({ udid: s.udid, name: s.name })),
@@ -435,6 +443,17 @@ export async function handleTestThis(server: McpServer, sessions: SessionStore, 
         extra: blockedExtra,
       });
     }
+    if (target.blocked.failureCode === 'MULTIPLE_DEVICES')
+      return qaFail('MULTIPLE_DEVICES', {
+        what: target.blocked.detail,
+        nextSteps: [
+          ...(target.candidates ?? [])
+            .slice(0, 4)
+            .map((c) => `qa_test_this ${JSON.stringify({ ...reinvokeArgs, device: c.device })}${c.name ? ` (${c.name})` : ''}`),
+          `Or set ${DEVICE_PIN_ENV}=<serial | AVD name | simulator UDID> in the MCP server's env to pin this server to one device.`,
+        ],
+        extra: blockedExtra,
+      });
     const pin = operatorDevicePin();
     if (target.blocked.failureCode === 'NO_DEVICE' && !device && !sessionBound && pin)
       return qaFail('NO_DEVICE', {
@@ -539,7 +558,7 @@ export async function handleTestThis(server: McpServer, sessions: SessionStore, 
             `Visual-only alternative now: qa_test_this ${JSON.stringify(visualSmoke)}`,
             // The blocked plan never bound the simulator to the session: name it, or setup / attach
             // fail with NO_DEVICE / MULTIPLE_DEVICES.
-            `Or set up WDA in one step: qa_wda { action:"setup"${targetUdid ? `, device:"${targetUdid}"` : ''} } (builds if needed and starts it on this simulator's own port; poll qa_job_status), then qa_wda { action:"attach"${targetUdid ? `, device:"${targetUdid}"` : ''} }, then re-run the same qa_test_this call.`,
+            `Or set up WDA in one step: qa_wda { action:"setup"${targetUdid ? `, device:"${targetUdid}"` : ''} } (builds if needed and starts it on this simulator's own port; poll qa_job_status with waitMs:${RECOMMENDED_JOB_WAIT_MS}), then qa_wda { action:"attach"${targetUdid ? `, device:"${targetUdid}"` : ''} }, then re-run the same qa_test_this call.`,
             ...(appMapUri ? [`Static app map is still available: qa_app_map_read { projectRoot:"${root}" }`] : []),
           ],
           extra: {

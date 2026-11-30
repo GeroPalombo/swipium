@@ -356,7 +356,7 @@ export const FAILURES: Record<FailureCode, FailureInfo> = {
     severity: 'medium',
     retrySafe: true,
     summary: 'More than one device is online',
-    recovery: 'Pass an explicit device to qa_prepare_target so the target is unambiguous.',
+    recovery: 'Pass `device` (one of the listed candidates) or set SWIPIUM_DEVICE so the target is unambiguous.',
   },
   DEVICE_PINNED: {
     bucket: 'environment',

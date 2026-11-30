@@ -6,19 +6,27 @@
 // UiAutomation connection open and serves the same XML over localabstract:swipium-dumper,
 // reached through `adb forward`, with a 250 ms quiet window counted from the request.
 //
-// Device write: the jar is pushed to /data/local/tmp. That is why it is opt-in by env. Server
-// shutdown (shutdownAndroidDumpers) removes the adb forwards and the jar this process left.
+// Device write: the jar is pushed to /data/local/tmp. That is why it is opt-in by env AND gated by
+// consent `android_dumper_push` (consent.ts requestInlineConsent), asked once per device per server
+// process right before the first push: operator pre-approval (SWIPIUM_CONSENT_PREAPPROVE), else an
+// out-of-band elicitation prompt in the calling tool call. No push is needed (so nothing is asked)
+// when an agent already answers or the device already holds a byte-identical jar (sha256). Declined,
+// dismissed or no way to ask: this process uses `uiautomator dump` (never fails the dump) and logs
+// one warn line per device. Server shutdown (shutdownAndroidDumpers) removes the adb forwards and
+// the jar this process left.
 // While the agent runs it holds the device's single UiAutomation slot, so `uiautomator dump`
 // (and Appium UiAutomator2 / Maestro) cannot connect: callers must stopAndroidDumper() before
 // falling back. The agent exits by itself after AGENT_IDLE_EXIT_MS without requests.
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { log } from '../lib/logger.js';
 import { CancelledError, currentSignal } from '../lib/abortScope.js';
 import { childEnv, run } from '../lib/spawn.js';
+import { AUTO_ANSWER_MS, PREAPPROVE_ENV, preapproveHint, requestInlineConsent, type ConsentRequest } from '../consent/consent.js';
 
 export const DEVICE_JAR = '/data/local/tmp/swipium-dumper.jar';
 export const SOCKET_NAME = 'swipium-dumper';
@@ -155,8 +163,11 @@ async function launchAgent(serial: string | undefined, port: number): Promise<Ag
   if (await ping(port)) return { port };
   const jar = agentJarPath();
   if (!existsSync(jar)) throw new Error(`android dumper: jar missing at ${jar}`);
-  leftoverFor(serial).jar = true; // set before the push: a push that fails midway can still leave a file
-  await run('adb', [...base(serial), 'push', jar, DEVICE_JAR], { timeoutMs: 15000, rejectOnNonZero: true });
+  if (!(await deviceJarMatches(serial, jar))) {
+    await ensurePushConsent(serial, jar); // throws DumperConsentFallback when not approved
+    leftoverFor(serial).jar = true; // set before the push: a push that fails midway can still leave a file
+    await run('adb', [...base(serial), 'push', jar, DEVICE_JAR], { timeoutMs: 15000, rejectOnNonZero: true });
+  }
   const child = spawn(
     'adb',
     [...base(serial), 'shell', `CLASSPATH=${DEVICE_JAR} exec app_process / ${MAIN_CLASS} ${SOCKET_NAME} ${AGENT_IDLE_EXIT_MS}`],
@@ -195,6 +206,123 @@ async function launchAgent(serial: string | undefined, port: number): Promise<Ag
   return { port, child };
 }
 
+/** Consent action that gates the jar push (CONSENT_ACTIONS in consent.ts). */
+export const DUMPER_CONSENT_ACTION = 'android_dumper_push';
+
+/** The push was not approved: the caller uses `uiautomator dump` (no failure cooldown, no device
+ *  cleanup: nothing was written). */
+export class DumperConsentFallback extends Error {
+  constructor(
+    message: string,
+    readonly outcome: 'declined' | 'cancelled' | 'unavailable',
+  ) {
+    super(message);
+    this.name = 'DumperConsentFallback';
+  }
+}
+
+// Push consent, per device (serial key) for the life of this server process. Only an answered
+// prompt is remembered: 'refused' turns the agent off for that device; 'unavailable' (nobody could
+// be asked) and a prompt that failed in transport only cool down, so a later call can still ask.
+const pushConsent = new Map<string, 'approved' | 'refused'>();
+const pushConsentAsking = new Map<string, Promise<void>>();
+const pushConsentWarned = new Set<string>();
+let localJarHash: { path: string; sha256: string } | undefined;
+
+function localJarSha256(jar: string): string {
+  if (localJarHash?.path !== jar) localJarHash = { path: jar, sha256: createHash('sha256').update(readFileSync(jar)).digest('hex') };
+  return localJarHash.sha256;
+}
+
+/** Does the device already hold a byte-identical jar (sha256)? Any doubt (no file, no sha256sum,
+ *  an adb error) is "no": the push path, with its consent, runs instead. */
+async function deviceJarMatches(serial: string | undefined, jar: string): Promise<boolean> {
+  try {
+    const r = await run('adb', [...base(serial), 'shell', 'sha256sum', DEVICE_JAR], { timeoutMs: 5000 });
+    const remote = /^([0-9a-f]{64})\b/i.exec(r.stdout.trim())?.[1]?.toLowerCase();
+    return remote !== undefined && remote === localJarSha256(jar);
+  } catch {
+    return false;
+  }
+}
+
+/** The ConsentRequest for pushing the jar to one device. Exported for tests. */
+export function dumperPushConsentRequest(serial: string | undefined, jar: string): ConsentRequest {
+  const device = serial ?? 'the default adb device';
+  return {
+    action: DUMPER_CONSENT_ACTION,
+    risk: 'low',
+    exactCommand: `adb ${[...base(serial), 'push', jar, DEVICE_JAR].join(' ')}`,
+    affects: { device: serial ?? null, path: DEVICE_JAR },
+    explain:
+      `SWIPIUM_ANDROID_DUMPER=agent: push Swipium's UI dumper jar (about 6 KB, no APK) to ${DEVICE_JAR} on ${device} ` +
+      'and run it with app_process as the shell user for faster UI dumps. While it runs, other UiAutomation clients ' +
+      '(Appium UiAutomator2, Maestro) cannot connect. Swipium removes the jar when it stops the agent. ' +
+      'Declining keeps using uiautomator dump.',
+  };
+}
+
+/** Ask (once per device per process) before the jar push. Resolves when approved; otherwise logs
+ *  one warn line per device and throws DumperConsentFallback. */
+async function ensurePushConsent(serial: string | undefined, jar: string): Promise<void> {
+  const k = key(serial);
+  for (;;) {
+    const state = pushConsent.get(k);
+    if (state === 'approved') return;
+    if (state === 'refused')
+      throw new DumperConsentFallback(`android dumper: ${DUMPER_CONSENT_ACTION} was not approved for this device`, 'declined');
+    const inFlight = pushConsentAsking.get(k);
+    if (!inFlight) break;
+    await inFlight.catch(() => undefined); // a parallel call is asking: share its answer
+    if (!pushConsent.has(k)) throw new DumperConsentFallback(`android dumper: ${DUMPER_CONSENT_ACTION} not available`, 'unavailable');
+  }
+  const asking = askPushConsent(serial, jar);
+  pushConsentAsking.set(k, asking);
+  try {
+    await asking;
+  } finally {
+    pushConsentAsking.delete(k);
+  }
+}
+
+async function askPushConsent(serial: string | undefined, jar: string): Promise<void> {
+  const k = key(serial);
+  const req = dumperPushConsentRequest(serial, jar);
+  const out = await requestInlineConsent(req);
+  currentSignal()?.throwIfAborted(); // the tool call was cancelled while asking: remember nothing
+  if (out.approved) {
+    pushConsent.set(k, 'approved');
+    if (out.mechanism === 'elicitation')
+      log('info', 'android dumper: jar push approved in the consent prompt', { serial, action: req.action });
+    return;
+  }
+  // An answered prompt (declined, dismissed) is final for this process; nobody asked or a prompt
+  // that failed in transport only cools down (FAILURE_COOLDOWN_MS) without touching the device.
+  if (out.outcome === 'unavailable' || out.failure !== undefined) disabledUntil.set(k, Date.now() + FAILURE_COOLDOWN_MS);
+  else pushConsent.set(k, 'refused');
+  if (!pushConsentWarned.has(k)) {
+    pushConsentWarned.add(k);
+    // Only nudge toward pre-approval when nobody could be asked or the answer was likely automatic
+    // (headless client): a real human decline is not pointed at a way around it.
+    const automatic = out.outcome === 'unavailable' || (out.failure === undefined && (out.elapsedMs ?? Infinity) < AUTO_ANSWER_MS);
+    log('warn', `android dumper: not pushing the jar without consent (${DUMPER_CONSENT_ACTION}); using uiautomator dump instead`, {
+      serial,
+      outcome: out.outcome,
+      reason: out.reason,
+      ...(out.outcome === 'unavailable' ? { retryAfterMs: FAILURE_COOLDOWN_MS } : {}),
+      ...(automatic
+        ? {
+            hint:
+              out.outcome === 'unavailable'
+                ? `Pre-approve it with ${PREAPPROVE_ENV}=${DUMPER_CONSENT_ACTION} in the MCP server env, or unset SWIPIUM_ANDROID_DUMPER.`
+                : preapproveHint(DUMPER_CONSENT_ACTION),
+          }
+        : {}),
+    });
+  }
+  throw new DumperConsentFallback(`android dumper: ${out.reason}`, out.outcome);
+}
+
 async function ensureAgent(serial?: string): Promise<AgentState> {
   const k = key(serial);
   const have = agents.get(k);
@@ -212,9 +340,11 @@ async function ensureAgent(serial?: string): Promise<AgentState> {
   return st;
 }
 
-/** True when the agent should be tried for this serial (enabled and not cooling down). */
+/** True when the agent should be tried for this serial (enabled, push consent not refused in this
+ *  process, and not cooling down). */
 export function androidDumperUsable(serial?: string, env: NodeJS.ProcessEnv = process.env): boolean {
   if (!androidDumperEnabled(env)) return false;
+  if (pushConsent.get(key(serial)) === 'refused') return false;
   return Date.now() >= (disabledUntil.get(key(serial)) ?? 0);
 }
 

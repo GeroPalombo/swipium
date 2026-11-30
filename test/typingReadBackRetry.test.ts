@@ -63,6 +63,20 @@ beforeEach(() => {
 });
 const shellLines = () => adb.calls.map((a) => a.slice(2).join(' '));
 
+/** Run `fn` on fake timers, stepping the clock until it settles: the typing pacing sleeps cost no
+ *  real time. adb is mocked with plain promises, so nothing else needs the real clock. */
+async function onFakeClock<T>(fn: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers();
+  try {
+    let done = false;
+    const p = fn().finally(() => (done = true));
+    while (!done) await vi.advanceTimersByTimeAsync(50);
+    return await p;
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 /** 200 letters: 5 pieces of 40, read back after pieces 2, 4 and 5. */
 const LONG = Array.from({ length: 200 }, (_, i) => String.fromCharCode(97 + ((i * 7) % 26))).join('');
 
@@ -71,7 +85,7 @@ describe('long text read-back survives a dump timeout', () => {
     adb.failDumpsAt = new Set([4]); // the read-back after piece 4
     adb.dropOnText = new Set([3]); // piece 3 loses its last char
     const d = new DirectDriver('emulator-5570');
-    await d.inputText(LONG);
+    await onFakeClock(() => d.inputText(LONG));
     expect(adb.field).toBe(LONG);
     // The recovery ran: a DEL batch, then pieces 3-5 sent again (5 + 3 = 8 `input text` calls).
     expect(shellLines().some((l) => / input keyevent 67/.test(l))).toBe(true);
@@ -82,7 +96,7 @@ describe('long text read-back survives a dump timeout', () => {
     adb.failDumpsAt = 'all';
     const d = new DirectDriver('emulator-5572');
     const text = LONG + LONG; // 10 pieces: read-backs after pieces 2, 4, 6, 8 and 10
-    await d.inputText(text);
+    await onFakeClock(() => d.inputText(text));
     expect(adb.field).toBe(text);
     // After a miss the next piece is read back (its pieces stay unchecked): pieces 2, 3 and 4,
     // three misses in a row, then no more dumps.

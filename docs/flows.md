@@ -53,8 +53,8 @@ Each step is either a bare word (`prepareTarget`, `restartApp`, `waitForIdle`, `
 
 - Plain text matches an element's text, content description, or id (case-insensitive substring; curly and straight quotes and apostrophes count as equal, so `Don't allow` matches `Don’t allow`). `assertVisible` and `waitForVisible` text matches work the same way.
 - In `assertVisible`, `assertNotVisible`, `waitForVisible`, and `scrollTo`, plain text matches an Android resource id without its package prefix, so in `com.acme.checkout` the query `Checkout` no longer matches every element. A full `com.acme.checkout:id/pay` query still matches the whole id.
-- `id=<resource-id>` matches an Android resource id.
-- `accessibility id=…`, `name=…`, `predicate string=…`, and `class chain=…` are native WDA selectors on iOS.
+- `id=<resource-id>` matches an Android resource id. Visibility checks count a disabled element as visible, the same as text matches (before 2.5.0 a disabled element matched by id read as not visible).
+- `accessibility id=…`, `name=…`, `predicate string=…`, and `class chain=…` are native WDA selectors on iOS. Only WDA's "no such element" answer counts as not there: a WDA that is down or a find that times out fails the step with `WDA_UNREACHABLE`, and a selector WDA rejects (such as a malformed predicate) with `INVALID_SELECTOR`, so `assertNotVisible` no longer passes when WDA could not answer.
 
 Prefer durable ids (`testID`, `accessibilityIdentifier`, resource ids) over visible text; `qa_flow_check` warns about platform-specific or brittle locators.
 
@@ -64,11 +64,11 @@ Prefer durable ids (`testID`, `accessibilityIdentifier`, resource ids) over visi
 | --- | --- | --- |
 | `prepareTarget` | bare | Launches the flow's app and waits for the screen to settle. Adds a warning to the step `detail` when the app is not in front afterwards. |
 | `restartApp` | bare | Relaunches the app into a fresh task (on Android, an activity of another app left on top of its task is cleared too). Mutating. Adds a warning to the step `detail` when the app is not in front afterwards (a permission dialog on top is legitimate, so this is not a failure). |
-| `tap` | `tap: "<selector>"` | Taps an element, waiting up to 5 s for it. |
+| `tap` | `tap: "<selector>"` | Taps an element, waiting up to 5 s for it. When the soft keyboard covers the element it is hidden first, as in `qa_act`. |
 | `tapAt` | `tapAt: [x, y]` | Taps a coordinate. Coordinate-only flows are flagged as brittle. |
 | `tapImage` | `tapImage: <png>` or `{template, minScore}` | Template-matches a PNG and taps it. |
 | `tapOcrText` | `tapOcrText: "<text>"` or `{text, minConfidence}` | Finds text by OCR and taps it. Needs an OCR provider. |
-| `inputText` | `inputText: "<text>"` or `{into, text, secret}` | Types text; `into` waits up to 5 s for the field, focuses it, and types as soon as the keyboard is up (at most 600 ms). `secret` defaults to true when the text references a credential-like variable. |
+| `inputText` | `inputText: "<text>"` or `{into, text, secret}` | Types text; `into` waits up to 5 s for the field, hides the soft keyboard first when it covers the field (as `qa_act` does), focuses it, and types as soon as the keyboard is up (at most 600 ms). `secret` defaults to true when the text references a credential-like variable. |
 | `assertVisible` | `assertVisible: "<selector>"` | Waits up to 5 s for the element; fails with `ASSERTION_FAILED` when it doesn't appear. |
 | `assertNotVisible` | `assertNotVisible: "<selector>"` | Fails when visible. Checked once, with no wait. |
 | `assertImage` | `assertImage: <png>` or `{template, minScore}` | Asserts a PNG template is on screen. |

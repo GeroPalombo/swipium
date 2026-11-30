@@ -18,7 +18,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, statSync } fr
 import { join } from 'node:path';
 import { ensureGitignored } from '../lib/gitignore.js';
 import { withFileLock } from '../lib/lockfile.js';
-import { appendFileNoFollow, isNoFollowPath, mkdirNoFollow, writeFileAtomicNoFollow } from '../lib/noFollowFs.js';
+import { appendFileNoFollow, isNoFollowPath, mkdirNoFollow, readFileNoFollow, writeFileAtomicNoFollow } from '../lib/noFollowFs.js';
 import type { ClassifierPolicy } from './classify.js';
 import { liftSuppression, rebuildRecords, suppressionExpired } from './recurrence.js';
 import type { IssueEvent, IssueIndex, IssueRecord } from './schema.js';
@@ -59,9 +59,10 @@ export const DEFAULT_POLICY: IssuePolicyFile = {
 /** Load the policy file, merged over defaults. Best-effort: corrupt file > defaults. */
 export function loadPolicy(root: string): IssuePolicyFile {
   try {
-    const path = issuesPolicyPath(root);
-    if (!existsSync(path)) return { ...DEFAULT_POLICY };
-    const raw = JSON.parse(readFileSync(path, 'utf8')) as IssuePolicyFile;
+    // Never through a symlink (a cloned repo could link it elsewhere): a linked file reads as defaults.
+    const text = readFileNoFollow(root, issuesPolicyPath(root));
+    if (text === undefined) return { ...DEFAULT_POLICY };
+    const raw = JSON.parse(text) as IssuePolicyFile;
     return { ...DEFAULT_POLICY, ...raw, retention: { ...DEFAULT_POLICY.retention, ...raw.retention } };
   } catch {
     return { ...DEFAULT_POLICY };

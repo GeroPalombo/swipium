@@ -7,12 +7,11 @@
 // parseFlow(). writeCompiledFlow is the one writer, shared by the CLI and the MCP tools, and it
 // never clobbers a hand-edited .swipium/flows file.
 
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml, stringify } from 'yaml';
 import { waitForVisibleGuard } from '../flows/waitGuards.js';
 import { capSlug } from '../lib/stableHash.js';
-import { mkdirNoFollow, rmNoFollow, writeFileNoFollow } from '../lib/noFollowFs.js';
+import { listFilesNoFollow, mkdirNoFollow, readFileNoFollow, rmNoFollow, writeFileNoFollow } from '../lib/noFollowFs.js';
 
 export interface CompiledFlow {
   name: string;
@@ -33,11 +32,16 @@ type PageDoc = { name?: string; elements?: Record<string, Record<string, unknown
 export function loadPages(root: string): Map<string, PageDoc> {
   const dir = join(root, '.swipium', 'pages');
   const out = new Map<string, PageDoc>();
-  if (!existsSync(dir)) return out;
-  for (const f of readdirSync(dir)) {
+  let names: string[];
+  try {
+    names = listFilesNoFollow(root, dir); // a symlinked .swipium/, pages/ or page file is never followed
+  } catch {
+    return out;
+  }
+  for (const f of names) {
     if (!f.endsWith('.page.yaml')) continue;
     try {
-      const doc = parseYaml(readFileSync(join(dir, f), 'utf8')) as PageDoc;
+      const doc = parseYaml(readFileNoFollow(root, join(dir, f)) ?? '') as PageDoc;
       if (doc?.name) out.set(doc.name, doc);
     } catch {
       /* skip unparseable page */
@@ -161,10 +165,11 @@ export function compileTest(
 /** Load a POM test file (tests/*.smoke.yaml) and compile it to Flow V2 YAML. */
 export function compileTestFile(root: string, testRel: string, pages?: Map<string, PageDoc>): CompiledFlow {
   const abs = join(root, '.swipium', testRel.replace(/^\.swipium\//, ''));
-  if (!existsSync(abs)) return { name: testRel, yaml: '', variables: [], errors: [`test file not found: ${testRel}`] };
   let doc: Record<string, unknown>;
   try {
-    doc = parseYaml(readFileSync(abs, 'utf8')) as Record<string, unknown>;
+    const text = readFileNoFollow(root, abs); // never through a symlink under the project
+    if (text === undefined) return { name: testRel, yaml: '', variables: [], errors: [`test file not found: ${testRel}`] };
+    doc = parseYaml(text) as Record<string, unknown>;
   } catch (e) {
     return { name: testRel, yaml: '', variables: [], errors: [`could not parse ${testRel}: ${String((e as Error).message ?? e)}`] };
   }
@@ -211,7 +216,7 @@ export function writeCompiledFlow(root: string, slug: string, yaml: string, opts
   const compiledPath = join(compiledDir, `${slug}.flow.yaml`);
   const read = (p: string): string | undefined => {
     try {
-      return existsSync(p) ? readFileSync(p, 'utf8') : undefined;
+      return readFileNoFollow(root, p);
     } catch {
       return undefined;
     }
@@ -236,10 +241,11 @@ export function writeCompiledFlow(root: string, slug: string, yaml: string, opts
 /** Compile every test referenced by a suite file (default .swipium/suites/smoke.yaml). */
 export function compileSuite(root: string, suiteRel = 'suites/smoke.yaml'): CompileSuiteResult {
   const abs = join(root, '.swipium', suiteRel.replace(/^\.swipium\//, ''));
-  if (!existsSync(abs)) return { suite: suiteRel, flows: [], errors: [`suite not found: ${suiteRel}`] };
   let doc: { tests?: string[] };
   try {
-    doc = parseYaml(readFileSync(abs, 'utf8')) as { tests?: string[] };
+    const text = readFileNoFollow(root, abs); // never through a symlink under the project
+    if (text === undefined) return { suite: suiteRel, flows: [], errors: [`suite not found: ${suiteRel}`] };
+    doc = parseYaml(text) as { tests?: string[] };
   } catch (e) {
     return { suite: suiteRel, flows: [], errors: [`could not parse suite: ${String((e as Error).message ?? e)}`] };
   }

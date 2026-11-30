@@ -8,13 +8,13 @@
     "source": "github"
   },
   "websiteUrl": "https://swipium.com",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "swipium",
-      "version": "2.4.0",
+      "version": "2.5.0",
       "transport": {
         "type": "stdio"
       },
@@ -27,7 +27,13 @@
         },
         {
           "name": "SWIPIUM_TEST_EMAIL",
-          "description": "Test account email or username for login flows.",
+          "description": "Test account email for login flows.",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "SWIPIUM_TEST_USERNAME",
+          "description": "Test account username for login flows that ask for a username instead of an email.",
           "isRequired": false,
           "format": "string"
         },
@@ -37,6 +43,46 @@
           "isRequired": false,
           "isSecret": true,
           "format": "string"
+        },
+        {
+          "name": "SWIPIUM_TEST_OTP",
+          "description": "One-time code for the test account's login flows. Treated as a secret and redacted.",
+          "isRequired": false,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "SWIPIUM_DEVICE",
+          "description": "Pins the server to one device: an adb serial, AVD name, or simulator UDID or exact name. A call naming another device is refused with DEVICE_PINNED.",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "SWIPIUM_MAX_WAIT_MS",
+          "description": "How long one qa_job_status long-poll, qa_wait, or qa_test_this {waitForCompletion:true} may block, in ms (default 50000, clamped to 1000 to 230000). Set it just under the client's tool timeout.",
+          "isRequired": false,
+          "format": "number",
+          "default": "50000"
+        },
+        {
+          "name": "SWIPIUM_TOOLS",
+          "description": "core lists only the core tools; all (default) lists every tool.",
+          "isRequired": false,
+          "format": "string",
+          "choices": ["all", "core"],
+          "default": "all"
+        },
+        {
+          "name": "ANDROID_HOME",
+          "description": "Android SDK location, searched for adb, emulator, and aapt2.",
+          "isRequired": false,
+          "format": "filepath"
+        },
+        {
+          "name": "JAVA_HOME",
+          "description": "JDK used by Gradle builds.",
+          "isRequired": false,
+          "format": "filepath"
         }
       ]
     }

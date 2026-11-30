@@ -27,6 +27,11 @@ import { PROMPT_COUNT, REMOVED_TOOLS, SWIPIUM_VERSION, TOOL_COUNT, TOOL_NAMES } 
 
 const REPO = resolve(fileURLToPath(new URL('.', import.meta.url)), '..');
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Poll `cond` every 50 ms until it holds or `maxMs` passes (the caller's expect then reports it). */
+async function waitUntil(cond: () => boolean, maxMs: number): Promise<void> {
+  const deadline = Date.now() + maxMs;
+  while (!cond() && Date.now() < deadline) await sleep(50);
+}
 
 const FAKE_ADB = `#!/bin/sh
 echo "$(date +%s) $*" >> "$ADB_LOG"
@@ -226,7 +231,7 @@ describe.skipIf(process.platform === 'win32')('stdio conformance (real binary)',
     const pending = client
       .callTool({ name: 'qa_wait', arguments: { sessionId, for: 'device_online', timeoutMs: 30_000 } }, { signal: ac.signal })
       .catch(() => undefined);
-    await sleep(2_500);
+    await waitUntil(() => adbDevicesCalls() > before, 5_000);
     expect(adbDevicesCalls()).toBeGreaterThan(before); // it really was polling
     ac.abort('test cancel');
     await pending;
@@ -453,7 +458,7 @@ describe.skipIf(process.platform === 'win32')('stdio conformance, protocol 2026-
     const pending = srv.start('tools/call', { name: 'qa_wait', arguments: { sessionId, for: 'device_online', timeoutMs: 30_000 } });
     // A cancelled request may never get a reply; its no-reply timeout must not surface as an unhandled rejection.
     pending.reply.catch(() => {});
-    await sleep(2_500);
+    await waitUntil(() => devicesCalls() > before, 5_000);
     expect(devicesCalls()).toBeGreaterThan(before);
     srv.notify('notifications/cancelled', { requestId: pending.id, reason: 'test cancel' });
     await sleep(2_000);

@@ -9,7 +9,14 @@ import { TRANSPORT_FAILURE_CODES, type Session, type SessionStore, type StepReco
 import { canCaptureScreenshot } from './captureGuard.js';
 
 /** Cap for a failure screenshot / dump: a slow device must not stretch a failed call much. */
-export const STEP_CAPTURE_TIMEOUT_MS = 5000;
+export const DEFAULT_STEP_CAPTURE_TIMEOUT_MS = 5000;
+/** The cap in force (a live binding: importers read the current value at call time). */
+export let STEP_CAPTURE_TIMEOUT_MS = DEFAULT_STEP_CAPTURE_TIMEOUT_MS;
+
+/** Test seam: shorten the capture cap; no argument restores the default. */
+export function setStepCaptureTimeoutMsForTests(ms = DEFAULT_STEP_CAPTURE_TIMEOUT_MS): void {
+  STEP_CAPTURE_TIMEOUT_MS = ms;
+}
 
 /** Failure codes that never capture evidence: the action was refused before it ran (validation,
  *  overlay, budget), the call was cancelled, or the device is gone (it would only add timeouts). */

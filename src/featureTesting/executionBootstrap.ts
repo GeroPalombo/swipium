@@ -31,6 +31,7 @@ import {
   pinFixStep,
   pinnedTarget,
   verifiedEmulatorSerials,
+  emulatorAvdNames,
 } from '../session/attach.js';
 import type { Session, SessionStore } from '../session/store.js';
 import type { Driver } from '../drivers/Driver.js';
@@ -147,7 +148,12 @@ export async function bootstrapFeatureExecution(a: BootstrapArgs): Promise<Boots
     requestedDevice: a.device ?? pinned?.device,
     artifactPlatform: art.best.platform,
     artifactInstallTargets: art.best.installableOn,
-    android: { online, avds, emulators },
+    android: {
+      online,
+      avds,
+      emulators,
+      ...(!(a.device ?? pinned?.device) && emulators.length > 1 ? { avdNames: await emulatorAvdNames(emulators) } : {}),
+    },
     ios: {
       bootedSimulators: sims.filter((s) => s.state === 'Booted').map((s) => ({ udid: s.udid, name: s.name })),
       availableSimulators: sims.filter((s) => s.state !== 'Booted').map((s) => ({ udid: s.udid, name: s.name })),
@@ -164,10 +170,16 @@ export async function bootstrapFeatureExecution(a: BootstrapArgs): Promise<Boots
           changedState: false,
           retrySafe: true,
           failureCode: target.blocked.failureCode,
-          nextSteps: [
-            'Create an Android AVD (Android Studio > Device Manager, or avdmanager create avd …) or an iOS Simulator (Xcode), then retry.',
-            `Or run qa_test_this { projectRoot:"${root}", mode:"execute" }.`,
-          ],
+          nextSteps:
+            target.blocked.failureCode === 'MULTIPLE_DEVICES'
+              ? [
+                  `Pass device: qa_test_feature { projectRoot:"${root}", feature:${JSON.stringify(a.feature)}, device:"<one of: ${(target.candidates ?? []).map((c) => c.device).join(', ')}>" }.`,
+                  `Or set ${DEVICE_PIN_ENV}=<serial | AVD name | simulator UDID> in the MCP server's env to pin this server to one device.`,
+                ]
+              : [
+                  'Create an Android AVD (Android Studio > Device Manager, or avdmanager create avd …) or an iOS Simulator (Xcode), then retry.',
+                  `Or run qa_test_this { projectRoot:"${root}", mode:"execute" }.`,
+                ],
         },
         { sessionId: session.id },
       ),

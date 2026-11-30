@@ -119,8 +119,9 @@ export function registerPrompts(server: McpServer): void {
             `Call qa_test_this ${args({ mode: 'execute', goal: 'reproduce_bug', goalText: bug, projectRoot, waitForCompletion: true })}.`,
           ) +
           `\n\nIf the report does not reach the bug, drive there yourself on the same sessionId: qa_snapshot to see the screen, then qa_act, ` +
-          `or one qa_flow_run {sessionId, flowYaml} for the known steps. At the failure call qa_check_health {sessionId} and qa_screenshot {sessionId, reason}, ` +
-          `record qa_note {sessionId, workflow, outcome:"fail", category:"app_bug", reason, artifactUris}, then qa_report {sessionId}. ` +
+          `or one qa_flow_run {sessionId, flowYaml} for the known steps. At the failure call qa_check_health {sessionId}, ` +
+          `then record qa_note {sessionId, workflow, outcome:"fail", category:"app_bug", reason}: a pass/fail note takes its own checkpoint screenshot ` +
+          `(outside the screenshot budget), so no separate qa_screenshot is needed. Then qa_report {sessionId}. ` +
           `Include exact reproduction steps and the evidence URIs so the report stands alone.\n\n` +
           batching() +
           '\n\n' +

@@ -21,7 +21,7 @@ import { awaitIme, IME_HOP_FLOOR_MS } from '../core/ime.js';
 import { imageDiff } from '../lib/image.js';
 import { presentElements } from '../snapshot/present.js';
 import { obstructionAt } from '../snapshot/overlays.js';
-import { settle } from '../snapshot/settle.js';
+import { settle, SETTLE_MIN_DUMP_TIMEOUT_MS } from '../snapshot/settle.js';
 import { checkHealth } from '../oracle/health.js';
 import { recordHealthFindings } from '../oracle/record.js';
 import { isSecureNode, makeRedactor } from '../lib/redact.js';
@@ -37,7 +37,8 @@ import {
   swipeVector,
   type SwipeVec,
 } from '../lib/gestures.js';
-import { center, foldText, reresolveRef, resolveTarget, sameIdentity, setsEqual, type Point, type ResolveError } from '../core/target.js';
+import { center, foldText, resolveTarget, sameIdentity, setsEqual, type Point, type ResolveError } from '../core/target.js';
+import { guardKeyboard as guardKeyboardCore, inRect, isKeyboardKey, keyboardArea, type KeyboardClear } from '../core/keyboardGuard.js';
 import { recordableNativeSelector, recordableTap } from '../flows/generate.js';
 import { classifyFlowDriverError } from '../flows/run.js';
 import { deviceGoneNextSteps, isDeviceGoneError } from '../lib/deviceGone.js';
@@ -165,6 +166,10 @@ export const DIFF_FULL_FALLBACK_RATIO = 0.5;
 
 /** qa_act timeoutMs ceiling (wait / settle cap); larger values are clamped with a note. */
 export const ACT_TIMEOUT_MAX_MS = 50_000;
+/** scroll untilVisible: maxScrolls ceiling; larger values are clamped with a note. */
+export const SCROLL_MAX_SCROLLS = 30;
+/** scroll untilVisible: wall-clock bound on the swipe loop (each swipe also dumps the screen). */
+export const SCROLL_UNTIL_VISIBLE_MAX_MS = ACT_TIMEOUT_MAX_MS;
 
 /** Only `${SWIPIUM_*}` placeholders are expanded in typed text (anything else stays literal). */
 const INPUT_PLACEHOLDER_RE = /\$\{(SWIPIUM_[A-Z0-9_]+)\}/g;
@@ -215,39 +220,12 @@ function targetErrorCode(error: string): FailureCode {
   return 'UNKNOWN';
 }
 
-/** A reported IME frame taller than this fraction of the screen is not a keyboard rect (older
- * builds size the IME window near full-screen; accessory bars/suggestion strips can inflate it),
- * so it is treated as UNKNOWN rather than as "the keyboard covers everything". */
-export const IME_MAX_HEIGHT_FRACTION = 0.55;
-/** Warning attached when the keyboard is up but its area could not be determined. */
-export const IME_UNKNOWN_AREA_WARNING = 'keyboard is up; could not determine its area; tapped without hiding it';
+export { IME_MAX_HEIGHT_FRACTION, IME_UNKNOWN_AREA_WARNING } from '../core/keyboardGuard.js';
 
 /** Warning attached to a qa_act result when the WDA session had to be re-created (after an
  * invalid-session error). The recovery sends forceAppLaunch:false + shouldTerminateApp:false, but
  * WDA can still have lost the app (e.g. it crashed / WDA restarted), so this does not promise it. */
 export const WDA_SESSION_RECOVERED_WARNING = 'WDA session was re-created (requested without relaunching the app); verify the screen state';
-
-type Rect = [number, number, number, number];
-
-/** Keyboard state for the obstruction check: shown? and, when KNOWN, where. `rect` is absent
- * when the backend cannot report a plausible frame. Callers must not guess (a bottom-40%
- * guess hid the keyboard for targets that were actually above it: accessory bars, chips). */
-async function keyboardArea(d: Driver): Promise<{ shown: boolean; rect?: Rect }> {
-  let frame: Rect | null;
-  if (d.imeState) {
-    // One round trip for shown + frame (Android: one adb shell; WDA: one keyboard lookup).
-    const st = await d.imeState().catch(() => ({ shown: false, frame: null }));
-    if (!st.shown) return { shown: false };
-    frame = st.frame;
-  } else {
-    if (!(await d.imeShown().catch(() => false))) return { shown: false };
-    frame = d.imeFrame ? await d.imeFrame().catch(() => null) : null;
-  }
-  if (!frame) return { shown: true };
-  const size = await d.screenSize().catch(() => null);
-  if (size && frame[3] - frame[1] > size.height * IME_MAX_HEIGHT_FRACTION) return { shown: true };
-  return { shown: true, rect: frame };
-}
 
 /** Classes whose content the UI tree does not describe (web, canvas, game / Flutter surfaces). */
 const OPAQUE_CLASS_RE = /WebView|SurfaceView|TextureView|GLSurfaceView|Canvas|Flutter/i;
@@ -276,108 +254,17 @@ export function pixelsDiffer(a: Buffer, b: Buffer): boolean {
   }
 }
 
-function inRect(r: Rect | undefined, x: number, y: number): boolean {
-  return !!r && x >= r[0] && x < r[2] && y >= r[1] && y < r[3];
-}
-
-/** After the keyboard hid, the layout may shift: re-find the SAME node (class/id/text/desc,
- * nearest to its old position) in a fresh dump (core/target.ts reresolveRef). */
-async function reresolveAfterKeyboard(
-  session: Session,
-  t: Point,
-  target: Parameters<typeof resolveTarget>[1],
-): Promise<Point | ResolveError> {
-  noteScreenMutation(session); // the keyboard hid: the stored snapshot is stale
-  if (!t.ref || !target?.ref) return resolveTarget(session, target); // text/id re-dump + re-match
-  const old = session.lastSnapshot?.fullByRef.get(t.ref);
-  if (!old) {
-    await snapshotNow(session, session.driver!);
-    return { error: `${t.ref} is no longer on screen after hiding the keyboard; re-run qa_snapshot.` };
-  }
-  return reresolveRef(session, t.ref, old, { context: ' after hiding the keyboard' });
-}
-
-/** Is the resolved target a key of the on-screen keyboard (WDA: an XCUIElementTypeKey, or any
- *  node inside the XCUIElementTypeKeyboard)? Such a tap is deliberate typing, not an obstruction. */
-export function isKeyboardKey(session: Session, t: Point): boolean {
-  const snap = session.lastSnapshot;
-  const node = t.ref ? snap?.fullByRef.get(t.ref) : undefined;
-  if (!snap || !node) return false;
-  if (/^XCUIElementType(?:Key|Keyboard)$/.test(node.cls)) return true;
-  return snap.allNodes.some((m) => m.cls === 'XCUIElementTypeKeyboard' && m.dfs < node.dfs && m.subtreeEnd >= node.dfs);
-}
-
-/** H5: a tap on a point under the soft keyboard lands on a KEY (typing a stray character).
- * Only when a KNOWN keyboard frame contains the target's center: hide the keyboard (never a
- * blind BACK), re-resolve the target, and proceed when it is uncovered, else
- * KEYBOARD_OBSTRUCTION. When the frame is UNKNOWN (no/implausible frame) the keyboard is NOT
- * hidden: the tap proceeds with a warning. Returns the (possibly re-resolved) point, whether the
- * IME is up at tap time, and an optional warning for the result. */
+/** core/keyboardGuard.ts guardKeyboard, with a refusal shaped as a qa_act KEYBOARD_OBSTRUCTION result. */
 async function guardKeyboard(
   session: Session,
   d: Driver,
   t: Point,
   target: Parameters<typeof resolveTarget>[1],
-): Promise<{ t: Point; imeUp: boolean; warning?: string; hidKeyboard?: boolean } | { result: CallToolResult }> {
-  const kb = await keyboardArea(d);
-  if (!kb.shown) return { t, imeUp: false };
-  if (!kb.rect) return { t, imeUp: true, warning: IME_UNKNOWN_AREA_WARNING };
-  if (!inRect(kb.rect, t.x, t.y)) return { t, imeUp: true };
-  const hid = d.hideKeyboard ? await d.hideKeyboard().catch(() => false) : false;
-  if (!hid) {
-    return {
-      result: qaError(
-        {
-          what: `Target at (${t.x},${t.y}) is covered by the soft keyboard and this backend could not hide it. Nothing was tapped.`,
-          changedState: false,
-          retrySafe: true,
-          failureCode: 'KEYBOARD_OBSTRUCTION',
-          nextSteps: [
-            'Dismiss the keyboard (qa_clear_overlay strategy:"hide_keyboard", or press enter to submit), scroll the target above it, then retry.',
-          ],
-        },
-        { blockedByOverlay: true, obstructedBy: { type: 'keyboard', bounds: kb.rect } },
-      ),
-    };
-  }
-  await new Promise((r) => setTimeout(r, 300)); // let the layout reflow after the IME hides
-  const again = await reresolveAfterKeyboard(session, t, target);
-  if ('error' in again)
-    return {
-      result: qaError(
-        {
-          what: `The soft keyboard was hidden (it covered the target), but ${again.error} Nothing was tapped.`,
-          changedState: true,
-          retrySafe: true,
-          failureCode: 'KEYBOARD_OBSTRUCTION',
-          nextSteps: ['Run qa_snapshot to see the screen with the keyboard hidden, then retry.'],
-        },
-        { keyboardHidden: true },
-      ),
-    };
-  const after = await keyboardArea(d);
-  if (after.shown && after.rect && inRect(after.rect, again.x, again.y)) {
-    return {
-      result: qaError(
-        {
-          what: `The soft keyboard was hidden, but the target at (${again.x},${again.y}) is still covered by it. Nothing was tapped.`,
-          changedState: true,
-          retrySafe: true,
-          failureCode: 'KEYBOARD_OBSTRUCTION',
-          nextSteps: [
-            'Dismiss the keyboard (qa_clear_overlay strategy:"hide_keyboard", or press enter to submit), scroll the target above it, then retry.',
-          ],
-        },
-        { blockedByOverlay: true, keyboardHidden: true, obstructedBy: { type: 'keyboard', bounds: after.rect } },
-      ),
-    };
-  }
-  return {
-    t: again,
-    imeUp: after.shown,
-    hidKeyboard: true,
-    ...(after.shown && !after.rect ? { warning: IME_UNKNOWN_AREA_WARNING } : {}),
-  };
+): Promise<KeyboardClear | { result: CallToolResult }> {
+  const g = await guardKeyboardCore(session, d, t, target);
+  if (!('blocked' in g)) return g;
+  const { what, changedState, nextSteps, extra } = g.blocked;
+  return { result: qaError({ what, changedState, retrySafe: true, failureCode: 'KEYBOARD_OBSTRUCTION', nextSteps }, extra) };
 }
 
 // Per-action schema contract feasibility note: SDK ^1.19 registerTool DOES accept an
@@ -410,6 +297,22 @@ function missingRequiredField(action: string, args: Record<string, unknown>): Ca
         nextSteps: [`Re-call qa_act with action:"${action}" and \`${field}\` set (see the ${field} parameter description).`],
       });
     }
+  }
+  // wait `for` names an element (ref/text/id/selector) or is {settled:true}. Without either the
+  // wait has nothing to check (an unknown key such as `label` is dropped by the schema), and
+  // `gone:true` alone would pass at once.
+  if (action === 'wait' && args.for != null) {
+    const f = args.for as { settled?: boolean; ref?: string; text?: string; id?: string; selector?: unknown };
+    if (!f.settled && !f.ref && !f.text && !f.id && !f.selector)
+      return qaError({
+        what: 'wait `for` names no element (ref, text, id or selector) and is not {settled:true}; there is nothing to wait for.',
+        changedState: false,
+        retrySafe: true,
+        failureCode: 'INVALID_ARGUMENT',
+        nextSteps: [
+          'Retry with for:{text|id|ref|selector} (gone:true to wait until it disappears), or for:{settled:true} to wait for the screen to settle.',
+        ],
+      });
   }
   return undefined;
 }
@@ -617,7 +520,13 @@ export function registerAct(server: McpServer, sessions: SessionStore): void {
     async (rawArgs, ctx) => {
       // timeoutMs is clamped (not rejected) like qa_job_status waitMs, with a note on the result.
       const clampedFrom = rawArgs.timeoutMs != null && rawArgs.timeoutMs > ACT_TIMEOUT_MAX_MS ? rawArgs.timeoutMs : undefined;
-      const args = clampedFrom != null ? { ...rawArgs, timeoutMs: ACT_TIMEOUT_MAX_MS } : rawArgs;
+      // maxScrolls is clamped the same way: an unbounded untilVisible loop could swipe for minutes.
+      const scrollsClampedFrom = rawArgs.maxScrolls != null && rawArgs.maxScrolls > SCROLL_MAX_SCROLLS ? rawArgs.maxScrolls : undefined;
+      const args = {
+        ...rawArgs,
+        ...(clampedFrom != null ? { timeoutMs: ACT_TIMEOUT_MAX_MS } : {}),
+        ...(scrollsClampedFrom != null ? { maxScrolls: SCROLL_MAX_SCROLLS } : {}),
+      };
       // One timeline step per call, written in `finally` so every early error return records a
       // failed step too. The target label is taken before the action (the pre-action screen).
       const stepStarted = Date.now();
@@ -694,11 +603,21 @@ export function registerAct(server: McpServer, sessions: SessionStore): void {
                   'Retry with for:{text|id|ref|selector} (gone:true to wait until it disappears), or omit target to wait for the screen to settle.',
                 ],
               });
+            // A screen read that failed (no dump succeeded) is reported as such below, never as a verdict.
+            let readError: unknown;
+            const readScreen = async <T>(read: () => Promise<T>): Promise<T> => {
+              try {
+                return await read();
+              } catch (e) {
+                readError = e;
+                throw e;
+              }
+            };
             // A cancelled wait (notifications/cancelled) stops polling at once and is not a failure.
             try {
               const timeoutMs = args.timeoutMs ?? 8000;
               if (args.for?.settled || !args.for) {
-                const s = await settle(d, { timeoutMs });
+                const s = await readScreen(() => settle(d, { timeoutMs }));
                 const post = adoptSnapshot(session, s.parsed ?? parseSnapshot(s.xml));
                 stepCtx.nodes = post.allNodes;
                 stepCtx.xml = s.xml || undefined;
@@ -730,9 +649,29 @@ export function registerAct(server: McpServer, sessions: SessionStore): void {
                     failureCode: 'BACKEND_UNSUPPORTED',
                     nextSteps: ['Use a WDA-backed iOS session, or wait by text/id/ref on this backend.'],
                   });
-                while (Date.now() < deadline) {
+                // Checked at least once, even when timeoutMs leaves no time for a second poll.
+                for (;;) {
                   throwIfCancelled();
-                  if ((await d.existsBySelector(native.using, native.value)) !== !!want.gone) {
+                  let exists: boolean;
+                  try {
+                    exists = await d.existsBySelector(native.using, native.value);
+                  } catch (e) {
+                    // WDA could not answer (down, timed out, rejected the selector): never a verdict.
+                    // Unclassified errors and cancellation keep the generic handler-error path.
+                    const failureCode = classifyFlowDriverError(e);
+                    if (failureCode === 'CANCELLED' || failureCode === 'UNKNOWN') throw e;
+                    return qaError({
+                      what: `wait could not check ${native.using}=${native.value}: ${e instanceof Error ? e.message : String(e)}`,
+                      changedState: false,
+                      retrySafe: failureCode !== 'INVALID_SELECTOR',
+                      failureCode,
+                      nextSteps:
+                        failureCode === 'INVALID_SELECTOR'
+                          ? ['Fix the native selector value; WDA rejected it.']
+                          : ['Check WebDriverAgent with qa_wda {action:"status"}, then retry the wait.'],
+                    });
+                  }
+                  if (exists !== !!want.gone) {
                     return qaOk(
                       want.gone
                         ? { action, gone: true, selector: want?.selector, via: 'native-selector' }
@@ -740,7 +679,8 @@ export function registerAct(server: McpServer, sessions: SessionStore): void {
                       `wait: ${want.gone ? 'gone' : 'found'} ${native.using}=${native.value}`,
                     );
                   }
-                  await sleepOrCancel(400);
+                  if (Date.now() >= deadline) break;
+                  await sleepOrCancel(Math.min(400, Math.max(0, deadline - Date.now())));
                 }
                 return qaError({
                   what: `wait timed out (${timeoutMs}ms) for ${JSON.stringify(want)}`,
@@ -754,14 +694,17 @@ export function registerAct(server: McpServer, sessions: SessionStore): void {
               const refNode = want.ref ? session.lastSnapshot?.fullByRef.get(want.ref) : undefined;
               // Each dump gets only the time left, so the wait ends near timeoutMs (a dump
               // that runs past the deadline used to add its whole duration).
-              while (deadline - Date.now() > 250) {
+              // The screen is always checked at least once, even with a timeoutMs too short for a
+              // second poll; that first dump gets the settle floor so it can complete.
+              for (let first = true; first || deadline - Date.now() > 250; first = false) {
                 throwIfCancelled();
                 let parsed: ParsedSnapshot;
                 try {
-                  parsed = await snapshotNow(session, d, { timeoutMs: deadline - Date.now(), attempts: 2 });
+                  const dumpMs = Math.max(first ? SETTLE_MIN_DUMP_TIMEOUT_MS : 0, deadline - Date.now());
+                  parsed = await readScreen(() => snapshotNow(session, d, { timeoutMs: dumpMs, attempts: 2 }));
                   stepCtx.nodes = parsed.allNodes;
                 } catch (e) {
-                  if (isAbortError(e) || deadline - Date.now() > 250) throw e;
+                  if (isAbortError(e) || first || deadline - Date.now() > 250) throw e;
                   break; // the dump ran out of the wait's time: report the timeout below
                 }
                 const hit = parsed.elements.find(
@@ -792,7 +735,23 @@ export function registerAct(server: McpServer, sessions: SessionStore): void {
               });
             } catch (e) {
               if (isAbortError(e)) return cancelledResult('wait cancelled: the call was aborted before the condition held');
-              throw e;
+              if (e !== readError) throw e;
+              // The screen could not be read: the condition is unknown, never met or timed out.
+              if (isDeviceGoneError(e))
+                return qaError({
+                  what: `wait could not read the screen: the device is offline: ${String(e)}`,
+                  changedState: false,
+                  retrySafe: false,
+                  failureCode: 'NO_DEVICE',
+                  nextSteps: deviceGoneNextSteps(session.device),
+                });
+              return qaError({
+                what: `wait could not read the screen: ${String(e)}`,
+                changedState: false,
+                retrySafe: true,
+                failureCode: classifyFlowDriverError(e, 'SNAPSHOT_FAILED'),
+                nextSteps: ['Retry the wait; if the UI tree keeps failing, use qa_screenshot / qa_check_health.'],
+              });
             }
           }
 
@@ -1156,6 +1115,9 @@ export function registerAct(server: McpServer, sessions: SessionStore): void {
               }
               case 'scroll': {
                 const max = args.maxScrolls ?? 8;
+                // untilVisible stops swiping at this deadline (each swipe also waits and dumps).
+                const scrollDeadline = Date.now() + SCROLL_UNTIL_VISIBLE_MAX_MS;
+                let scrollTimedOut = false;
                 // scroll down = FINGER swipes up (same for the other directions where finger ==
                 // content axis). Screen-relative + clamped vector, size fetched once.
                 const finger = { down: 'up', up: 'down', left: 'left', right: 'right' } as const;
@@ -1223,6 +1185,10 @@ export function registerAct(server: McpServer, sessions: SessionStore): void {
                 // C: a plain scroll is exactly ONE swipe; only untilVisible loops (up to maxScrolls).
                 const limit = u ? max : 1;
                 for (let i = 0; i < limit && !found; i++) {
+                  if (u && i > 0 && Date.now() >= scrollDeadline) {
+                    scrollTimedOut = true;
+                    break;
+                  }
                   const vec = nextVec();
                   await d.swipe(vec[0], vec[1], vec[2], vec[3], 300);
                   swipes++;
@@ -1246,7 +1212,12 @@ export function registerAct(server: McpServer, sessions: SessionStore): void {
                   ...(swipes ? { anchoredIn } : {}),
                   untilVisibleFound: u ? found : undefined,
                   ...(endOfList ? { endOfList: true } : {}),
+                  ...(scrollTimedOut ? { scrollTimedOut: true } : {}),
                 };
+                if (scrollTimedOut)
+                  warnings.push(
+                    `scroll untilVisible stopped after ${swipes} swipe(s): the ${SCROLL_UNTIL_VISIBLE_MAX_MS / 1000} s scroll limit was reached`,
+                  );
                 toRecord = {
                   action: 'scroll',
                   direction: dir,
@@ -1369,6 +1340,7 @@ export function registerAct(server: McpServer, sessions: SessionStore): void {
                 foreground = await readForeground();
               }
               const left = foreground === 'unknown' || onHome(foreground) || (!!session.appId && !inApp(foreground));
+              if (left) sessions.resetNoChange(session);
               const budgetReached = sessions.budgetStop(session);
               const hint = 'The app is in the background; run qa_snapshot (or relaunch the app) to see the current screen.';
               return qaOk(
@@ -1525,15 +1497,14 @@ export function registerAct(server: McpServer, sessions: SessionStore): void {
               sessions.persist(session);
             }
 
-            // Track no-change actions for the budget / no-op-loop detector.
+            // Track no-change actions for the budget / no-op-loop detector. The budget counts
+            // CONSECUTIVE no-change actions: an action that changed the screen (or a satisfied
+            // untilVisible) starts the count again.
             // `press home` leaves the app; it is never a no-op loop step.
             // A satisfied untilVisible is a success even with no swipe.
             const untilVisibleMet = action === 'scroll' && meta.untilVisibleFound === true;
-            if (
-              !changed &&
-              !untilVisibleMet &&
-              (action === 'tap' || action === 'swipe' || action === 'scroll' || (action === 'press' && args.key !== 'home'))
-            ) {
+            if (changed || untilVisibleMet) sessions.resetNoChange(session);
+            else if (action === 'tap' || action === 'swipe' || action === 'scroll' || (action === 'press' && args.key !== 'home')) {
               sessions.bump(session, 'noChangeActions');
             }
             const budgetReached = sessions.budgetStop(session);
@@ -1672,7 +1643,8 @@ export function registerAct(server: McpServer, sessions: SessionStore): void {
               });
             // The action ran; observing the result failed (often a UI that never reaches idle).
             // visual-fallback is per-screen: the next successful qa_snapshot / qa_act dump clears it.
-            const idle = /idle|dump|hierarchy/i.test(String(e));
+            // A failed WDA /source read is a failed tree dump too.
+            const idle = /idle|dump|hierarchy|\/source\b/i.test(String(e));
             if (idle) sessions.setMode(session, 'visual-fallback');
             const redactErr = makeRedactor(errorSecrets(session, action === 'type' ? (typedValue ?? args.text) : undefined));
             return qaError({
@@ -1688,7 +1660,11 @@ export function registerAct(server: McpServer, sessions: SessionStore): void {
             });
           }
         });
-        return clampedFrom != null ? qaAnnotate(res, [`timeoutMs ${clampedFrom} clamped to ${ACT_TIMEOUT_MAX_MS}.`]) : res;
+        const notes = [
+          ...(clampedFrom != null ? [`timeoutMs ${clampedFrom} clamped to ${ACT_TIMEOUT_MAX_MS}.`] : []),
+          ...(scrollsClampedFrom != null ? [`maxScrolls ${scrollsClampedFrom} clamped to ${SCROLL_MAX_SCROLLS}.`] : []),
+        ];
+        return notes.length ? qaAnnotate(res, notes) : res;
       } finally {
         await recordActStep(sessions, args, res, stepStarted, stepCtx);
       }

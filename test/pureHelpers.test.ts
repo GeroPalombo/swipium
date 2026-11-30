@@ -209,7 +209,8 @@ describe('projectRoot normalization and broad roots', () => {
       const r = await resolveProjectRoot(server, p, { ...opts, home });
       expect(r.source, p).toBe('none');
       expect(r.hint, p).toMatch(/not one app project|filesystem root or the home directory/);
-      expect(Date.now() - t).toBeLessThan(1000);
+      // Refused up front takes a few ms; the 3 s bound only leaves room for a loaded host.
+      expect(Date.now() - t).toBeLessThan(3000);
     }
     expect(isBroadSystemDir('/Applications/')).toBe(true);
     expect(isBroadSystemDir(join(tmpdir(), 'my-app'))).toBe(false);

@@ -3,7 +3,7 @@
 // launches the app, runs the deterministic baseline (snapshot quality + health + evidence shot),
 // then runs every saved flow, recording a structured qa_note per workflow.
 
-import { readFileSync } from 'node:fs';
+import { readFileNoFollow } from '../lib/noFollowFs.js';
 import { parseSnapshot } from '../snapshot/parse.js';
 import { adoptSnapshot, noteScreenMutation } from '../snapshot/fresh.js';
 import { settle } from '../snapshot/settle.js';
@@ -177,7 +177,13 @@ export async function runSmoke(sessions: SessionStore, session: Session, d: Driv
       noteScreenMutation(session); // a snapshot from before the launch is stale (the dump below may fail)
       if (!hungDetail) {
         sessions.milestone(session, 'smoke_launch'); // the app under test was launched: qa_report's "reached the app"
-        settledTree = !!(await settle(d, { timeoutMs: 8000 })).xml;
+        settledTree = await settle(d, { timeoutMs: 8000 }).then(
+          (s) => !!s.xml,
+          (e) => {
+            if (isAbortError(e)) throw e;
+            return false;
+          },
+        );
       }
     }
     // RN/Expo: don't judge the splash / "Bundling 47%" screen. Bounded wait until the app rendered.
@@ -415,7 +421,14 @@ export async function runSmoke(sessions: SessionStore, session: Session, d: Driv
         flowResults.push({ name: f.name, passed: false, reason: `skipped (budget)` });
         continue;
       }
-      const { flow, errors } = parseFlow(readFileSync(f.path, 'utf8'));
+      let flowText = '';
+      let readError: string | undefined;
+      try {
+        flowText = readFileNoFollow(session.root, f.path) ?? ''; // listed as a regular file; never follow a link swapped in since
+      } catch (e) {
+        readError = e instanceof Error ? e.message : String(e);
+      }
+      const { flow, errors } = readError ? { flow: undefined, errors: [`could not read: ${readError}`] } : parseFlow(flowText);
       if (errors.length || !flow) {
         note({
           workflow: f.name,
@@ -477,7 +490,7 @@ export async function runSmoke(sessions: SessionStore, session: Session, d: Driv
         break;
       }
       const failShot = r.steps.find((s) => s.screenshotUri)?.screenshotUri;
-      const failure = r.passed ? undefined : classifyFlowFailure(r, readFileSync(f.path, 'utf8'));
+      const failure = r.passed ? undefined : classifyFlowFailure(r, flowText);
       note({
         workflow: f.name,
         outcome: r.passed ? 'pass' : (failure?.outcome ?? 'fail'),

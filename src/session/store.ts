@@ -27,6 +27,7 @@ import {
 } from '../suite/secretGuard.js';
 import { mkdirPrivateSync, PRIVATE_STATE_FILE_MODE, withFileLock, writeFileAtomicSync } from '../lib/lockfile.js';
 import { log } from '../lib/logger.js';
+import { sliceChars } from '../lib/text.js';
 import { pidOwnedByLiveServer, reclaimPid } from './processRegistry.js';
 import { fixtureMetadata, rehydrateFixtures } from '../fixtures/load.js';
 import { scheduleStartupPrune } from './retention.js';
@@ -917,6 +918,12 @@ export class SessionStore {
     s.counters[key] += by;
     this.persist(s);
   }
+  /** The screen changed: the no-change budget counts consecutive no-change actions, so restart it. */
+  resetNoChange(s: Session): void {
+    if (s.counters.noChangeActions === 0) return;
+    s.counters.noChangeActions = 0;
+    this.persist(s);
+  }
   /** Returns a stop reason if any budget is exhausted, else null. */
   budgetStop(s: Session): string | null {
     const c = s.counters;
@@ -926,7 +933,7 @@ export class SessionStore {
     if (c.actions >= b.maxActions) return `action budget reached (${c.actions}/${b.maxActions})`;
     if (c.screenshots >= b.maxScreenshots) return `screenshot budget reached (${c.screenshots}/${b.maxScreenshots})`;
     if (c.noChangeActions >= b.maxNoChangeActions)
-      return `repeated no-change actions (${c.noChangeActions}/${b.maxNoChangeActions}): likely wrong coords / disabled element / auth wall`;
+      return `repeated no-change actions (${c.noChangeActions}/${b.maxNoChangeActions} in a row): likely wrong coords / disabled element / auth wall`;
     return null;
   }
   updateJob(s: Session, job: JobRecord, patch: Partial<JobRecord>): void {
@@ -942,11 +949,13 @@ export class SessionStore {
     this.persist(s);
     return true;
   }
-  cancelJob(s: Session, jobId: string): boolean {
+  /** Cancel a running job (aborts its scope). `reason` goes into the job's error after "CANCELLED: ". */
+  cancelJob(s: Session, jobId: string, reason = 'cancelled by qa_job_cancel'): boolean {
     const j = s.jobs.get(jobId);
     if (!j || j.status !== 'running') return false;
     s.aborts.get(jobId)?.abort();
     j.status = 'cancelled';
+    j.error = `CANCELLED: ${reason}`;
     j.endedAt = Date.now();
     this.persist(s);
     return true;
@@ -1027,8 +1036,8 @@ export class SessionStore {
       i: s.stepSeq ?? s.steps.length,
       at: step.at ?? Date.now(),
       durationMs: Math.max(0, Math.round(step.durationMs || 0)),
-      ...(step.target !== undefined ? { target: r(step.target)?.slice(0, 200) } : {}),
-      ...(step.screen !== undefined ? { screen: r(step.screen)?.slice(0, 120) } : {}),
+      ...(step.target !== undefined ? { target: sliceTo(r(step.target), 200) } : {}),
+      ...(step.screen !== undefined ? { screen: sliceTo(r(step.screen), 120) } : {}),
     };
     s.stepSeq = rec.i + 1;
     (s.steps ??= []).push(rec);
@@ -1195,6 +1204,9 @@ export class SessionStore {
         if (j.status === 'running') {
           j.status = 'failed';
           j.error = 'server restarted while job was running (child process gone)';
+          // The job ended when this server's predecessor stopped; loading is the first time it is known.
+          j.endedAt ??= Date.now();
+          j.result = { ...(j.result ?? {}), failureCode: 'UNKNOWN' };
         }
       }
       // Orphaned-process handling: a prior server persisted its Metro pid. If no live
@@ -1340,4 +1352,8 @@ export class SessionStore {
       log('error', 'failed to append session to registry; it will not be reloadable after a restart', { id, dir, err: String(e) });
     }
   }
+}
+
+function sliceTo(s: string | undefined, n: number): string | undefined {
+  return s === undefined ? undefined : sliceChars(s, n);
 }

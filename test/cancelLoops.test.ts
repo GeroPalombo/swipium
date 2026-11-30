@@ -53,11 +53,16 @@ afterAll(async () => {
 describe('abortScope helpers', () => {
   it('sleepOrCancel wakes on abort with CancelledError, and sleeps normally without a signal', async () => {
     const ctl = new AbortController();
-    const started = Date.now();
-    const p = runWithSignal(ctl.signal, () => sleepOrCancel(10_000));
-    setTimeout(() => ctl.abort(), 50);
-    await expect(p).rejects.toBeInstanceOf(CancelledError);
-    expect(Date.now() - started).toBeLessThan(1000);
+    // Fake timers: the 10 s sleep can only end early through the abort, with no clock involved.
+    vi.useFakeTimers();
+    try {
+      const p = runWithSignal(ctl.signal, () => sleepOrCancel(10_000));
+      ctl.abort();
+      await expect(p).rejects.toBeInstanceOf(CancelledError);
+      expect(vi.getTimerCount()).toBe(0); // the sleep's timer is cleared, not left to fire
+    } finally {
+      vi.useRealTimers();
+    }
     await expect(sleepOrCancel(10)).resolves.toBeUndefined();
     const done = new AbortController();
     done.abort();
@@ -76,13 +81,19 @@ describe('qa_wait', () => {
       const id = await h.start(new FakeDriver(buttonScreen('A', 1)));
       const ctl = new AbortController();
       adbDevicesCalls.length = 0;
-      const started = Date.now();
+      let abortedAt = 0;
       const p = runWithSignal(ctl.signal, () =>
         tools.get('qa_wait')!.h({ sessionId: id, for: 'device_online', timeoutMs: 30_000 }, { mcpReq: { signal: ctl.signal } }),
       );
-      setTimeout(() => ctl.abort(), 200);
+      setTimeout(() => {
+        abortedAt = Date.now();
+        ctl.abort();
+      }, 200);
       const res = await p;
-      expect(Date.now() - started).toBeLessThan(1000); // not the 30 s deadline, not even one 1.5 s interval
+      // Timed from the abort, not the call start: not the 30 s deadline, and not the rest of the
+      // 1.5 s poll interval (about 1.3 s left at the abort).
+      expect(abortedAt).toBeGreaterThan(0);
+      expect(Date.now() - abortedAt).toBeLessThan(1000);
       expect(structured(res).failureCode).toBe('CANCELLED');
       const polls = adbDevicesCalls.length;
       await delay(1800);
@@ -161,13 +172,18 @@ describe('qa_job_status long-poll', () => {
     const s = h.sessions.get(id)!;
     const job = h.sessions.createJob(s, 'demo');
     const ctl = new AbortController();
-    const started = Date.now();
+    let abortedAt = 0;
     const p = runWithSignal(ctl.signal, () =>
       tools.get('qa_job_status')!.h({ sessionId: id, jobId: job.jobId, waitMs: 30_000 }, { mcpReq: { signal: ctl.signal } }),
     );
-    setTimeout(() => ctl.abort(), 100);
+    setTimeout(() => {
+      abortedAt = Date.now();
+      ctl.abort();
+    }, 100);
     const res = await p;
-    expect(Date.now() - started).toBeLessThan(600);
+    // Timed from the abort with room for a loaded host; the uncancelled poll would run 30 s.
+    expect(abortedAt).toBeGreaterThan(0);
+    expect(Date.now() - abortedAt).toBeLessThan(3000);
     expect(structured(res).failureCode).toBe('CANCELLED');
     expect(h.sessions.get(id)!.jobs.get(job.jobId)!.status).toBe('running');
   });
@@ -227,11 +243,16 @@ describe('settle', () => {
     let n = 0;
     d.dumpXml = async () => `<hierarchy>${n++}</hierarchy>`; // never stable
     const ctl = new AbortController();
-    const started = Date.now();
+    let abortedAt = 0;
     const p = runWithSignal(ctl.signal, () => settle(d, { timeoutMs: 10_000 }));
-    setTimeout(() => ctl.abort(), 150);
+    setTimeout(() => {
+      abortedAt = Date.now();
+      ctl.abort();
+    }, 150);
     await expect(p).rejects.toBeInstanceOf(CancelledError);
-    expect(Date.now() - started).toBeLessThan(1000);
+    // Timed from the abort with room for a loaded host; the uncancelled settle would run 10 s.
+    expect(abortedAt).toBeGreaterThan(0);
+    expect(Date.now() - abortedAt).toBeLessThan(3000);
   });
 
   it('uncancelled settle behaves as before', async () => {

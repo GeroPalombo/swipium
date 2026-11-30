@@ -103,8 +103,9 @@ export function invalidArgumentError(e: Error, nextSteps: string[], extra?: Reco
 /** Options for the text rendering of a result (the structured payload keeps every key; only the
  * structured `summary` copy drops rendered @eN element lines). */
 export interface QaTextOptions {
-  /** Top-level payload keys already rendered in the human text (e.g. `elements`, as @eN lines),
-   * left out of the fenced JSON so the text channel doesn't carry them twice. */
+  /** Payload keys already rendered in the human text (e.g. `elements`, as @eN lines), left out of
+   * the fenced JSON so the text channel doesn't carry them twice. "parent.child" names a key of a
+   * nested object (one level). */
   textOmit?: readonly string[];
   /** How much of the summary is copied into structuredContent.summary (what Claude Code / Codex
    * show the model). `headline` (default): the first line, capped at STRUCTURED_HEADLINE_MAX_CHARS;
@@ -120,8 +121,20 @@ function withoutKeys(payload: Record<string, unknown>, keys?: readonly string[])
   const out: Record<string, unknown> = {};
   const omitted: string[] = [];
   for (const [k, v] of Object.entries(payload)) {
-    if (keys.includes(k)) omitted.push(k);
-    else out[k] = v;
+    if (keys.includes(k)) {
+      omitted.push(k);
+      continue;
+    }
+    // "parent.child" leaves out one key of a nested object (qa_job_status: result.reportHead).
+    const nested = keys.filter((key) => key.startsWith(`${k}.`)).map((key) => key.slice(k.length + 1));
+    if (nested.length && v && typeof v === 'object' && !Array.isArray(v)) {
+      const inner: Record<string, unknown> = {};
+      for (const [ik, iv] of Object.entries(v as Record<string, unknown>)) {
+        if (nested.includes(ik)) omitted.push(`${k}.${ik}`);
+        else inner[ik] = iv;
+      }
+      out[k] = inner;
+    } else out[k] = v;
   }
   // Say what was left out so a text-only reader knows where to find it.
   if (omitted.length) out.renderedAbove = omitted;

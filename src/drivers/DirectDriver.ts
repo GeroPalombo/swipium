@@ -413,7 +413,8 @@ export class DirectDriver implements Driver {
           ],
           { timeoutMs: 30000 },
         );
-        if (!/^Error/m.test(r.stdout)) return;
+        // Android 7+ prints the `Error:` line on stderr, so both streams are checked.
+        if (!amStartError(`${r.stdout}\n${r.stderr}`)) return;
       } catch (e) {
         if (isAbortError(e)) throw e;
       }
@@ -450,7 +451,8 @@ export class DirectDriver implements Driver {
           ],
           { timeoutMs: 30000 },
         );
-        if (!/^Error/m.test(r.stdout)) return;
+        // Android 7+ prints the `Error:` line on stderr, so both streams are checked.
+        if (!amStartError(`${r.stdout}\n${r.stderr}`)) return;
       } catch (e) {
         if (isAbortError(e)) throw e;
       }
@@ -545,7 +547,8 @@ export class DirectDriver implements Driver {
     const ATTEMPTS = Math.max(1, opts.attempts ?? 5);
     const deadline = opts.timeoutMs ? Date.now() + opts.timeoutMs : undefined;
     // Opt-in (SWIPIUM_ANDROID_DUMPER=agent): persistent on-device dumper, ~7x faster. Any
-    // failure stops it (it holds the UiAutomation slot exec-out needs) and falls through.
+    // failure stops it (it holds the UiAutomation slot exec-out needs) and falls through; so does a
+    // jar push that was not approved (consent android_dumper_push, asked once per device).
     if (androidDumperEnabled()) {
       const agent = await import('./androidDumper.js');
       if (agent.androidDumperUsable(this.serial)) {
@@ -556,7 +559,8 @@ export class DirectDriver implements Driver {
           return xml;
         } catch (e) {
           if (isAbortError(e)) throw e;
-          await agent.noteAndroidDumperFailure(this.serial, e);
+          // Push not approved (consent android_dumper_push): nothing was written, no failure to note.
+          if (!(e instanceof agent.DumperConsentFallback)) await agent.noteAndroidDumperFailure(this.serial, e);
         }
       }
     }

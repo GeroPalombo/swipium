@@ -12,6 +12,9 @@
 //      simulator/emulator-only by policy until the real-device threat model lands
 //      (THREAT_MODEL.md non-goals, docs/physical-devices.md).
 //   6. If nothing is running, boot the fastest known emulator/simulator.
+//   Several online emulators (or booted simulators) for the chosen platform and no device chosen
+//   (no `device`, no bound session, no SWIPIUM_DEVICE pin: callers pass those as requestedDevice)
+//   is MULTIPLE_DEVICES, never "the first one" (same rule as qa_bundletool / qa_prepare_target).
 
 import type { FailureCode } from '../oracle/failures.js';
 import type { ArtifactPlatform, InstallTarget } from '../artifacts/resolve.js';
@@ -27,7 +30,13 @@ export interface TargetInputs {
   /** `emulators`: online serials verified as emulators by device properties (ro.kernel.qemu /
    * ro.boot.qemu / Genymotion; see session/attach.ts classifyAndroidSerials). Needed for
    * emulators whose serial isn't `emulator-N` (e.g. `localhost:5555`, Genymotion). */
-  android: { online: string[]; avds: string[]; emulators?: string[] };
+  android: {
+    online: string[];
+    avds: string[];
+    emulators?: string[];
+    /** AVD name per online emulator serial (best-effort), only used to name MULTIPLE_DEVICES candidates. */
+    avdNames?: Record<string, string>;
+  };
   ios: {
     bootedSimulators: Array<{ udid: string; name: string }>;
     availableSimulators: Array<{ udid: string; name: string }>;
@@ -46,6 +55,32 @@ export interface TargetPlan {
   willBoot: boolean;
   bootTarget?: string; // AVD name or simulator udid to boot
   blocked?: { failureCode: FailureCode; detail: string };
+  /** MULTIPLE_DEVICES: the equally eligible devices, none of which was picked. */
+  candidates?: Array<{ device: string; name?: string }>;
+}
+
+/** `id (name)` list for a MULTIPLE_DEVICES message. */
+function candidateList(c: Array<{ device: string; name?: string }>): string {
+  return c.map((d) => (d.name ? `${d.device} (${d.name})` : d.device)).join(', ');
+}
+
+/** Several equally eligible devices and nothing chosen: ask, never pick the first. */
+function multipleDevices(kind: string, candidates: Array<{ device: string; name?: string }>, extra = ''): TargetPlan {
+  const list = candidateList(candidates);
+  return {
+    selected: null,
+    reason: `${candidates.length} ${kind} are online (${list}) and none was chosen, so none was picked.${extra}`,
+    alternatives: [],
+    preconditions: [],
+    willBoot: false,
+    candidates,
+    blocked: {
+      failureCode: 'MULTIPLE_DEVICES',
+      detail:
+        `${candidates.length} ${kind} are online (${list}) and none was chosen (no device argument, no device bound to the session, ` +
+        `no SWIPIUM_DEVICE pin), so none was picked. Pass device (one of: ${candidates.map((d) => d.device).join(', ')}) or set SWIPIUM_DEVICE.${extra}`,
+    },
+  };
 }
 
 /** Serial-pattern emulator check (adb names local emulators `emulator-<port>`). */
@@ -93,15 +128,19 @@ function planAndroid(i: TargetInputs, reasonPrefix: string): TargetPlan {
     // Even an explicit request is refused. The policy is server-side, not client-negotiable.
     return physicalDeviceRefusal(real, emu || i.android.avds.length ? ['android-emulator'] : []);
   }
+  const physicalNote = real ? ` (Physical device ${real} is visible but out of scope: simulator-only policy.)` : '';
+  const emus = online.filter((s) => isEmulator(s));
+  if (emus.length > 1)
+    return multipleDevices(
+      'Android emulators',
+      emus.map((s) => ({ device: s, ...(i.android.avdNames?.[s] ? { name: i.android.avdNames[s] } : {}) })),
+      physicalNote,
+    );
   if (emu) {
-    const otherEmus = online.filter((s) => isEmulator(s) && s !== emu);
     return {
       selected: 'android-emulator',
       device: emu,
-      reason:
-        `${reasonPrefix}emulator ${emu} is already online (fastest).` +
-        (otherEmus.length ? ` Also online, not chosen: ${otherEmus.join(', ')} (pass device to pick one).` : '') +
-        (real ? ` (Physical device ${real} is visible but out of scope: simulator-only policy.)` : ''),
+      reason: `${reasonPrefix}emulator ${emu} is already online (fastest).${physicalNote}`,
       alternatives: [],
       preconditions: [],
       willBoot: false,
@@ -141,17 +180,17 @@ function planIos(i: TargetInputs, reasonPrefix: string): TargetPlan {
     const simViable = i.ios.bootedSimulators.length > 0 || i.ios.availableSimulators.length > 0;
     return physicalDeviceRefusal(i.ios.realDevices[0], simViable ? ['ios-simulator'] : []);
   }
+  if (i.ios.bootedSimulators.length > 1)
+    return multipleDevices(
+      'booted iOS simulators',
+      i.ios.bootedSimulators.map((s) => ({ device: s.udid, name: s.name })),
+    );
   if (i.ios.bootedSimulators.length) {
     const s = i.ios.bootedSimulators[0];
-    const others = i.ios.bootedSimulators.slice(1);
     return {
       selected: 'ios-simulator',
       device: s.udid,
-      reason:
-        `${reasonPrefix}simulator "${s.name}" is already booted (fastest).` +
-        (others.length
-          ? ` Also booted, not chosen: ${others.map((o) => `"${o.name}" (${o.udid})`).join(', ')} (pass device to pick one).`
-          : ''),
+      reason: `${reasonPrefix}simulator "${s.name}" is already booted (fastest).`,
       alternatives: [],
       preconditions: iosPre,
       willBoot: false,

@@ -1,6 +1,6 @@
 # Swipium Threat Model
 
-Last updated: 2026-11-01 (Swipium 2.4.0)
+Last updated: 2026-11-30 (Swipium 2.5.0)
 
 This document describes what Swipium protects, where its trust boundaries are, who it defends
 against, and which controls enforce each defense. Every control listed here is implemented in the
@@ -242,8 +242,20 @@ A developer clones an untrusted repository and points Swipium at it.
   so an existing file or a planted symlink is never overwritten or followed, and only when the real
   path of the target folder is inside the real project root. The source walkers (static scan,
   code and feature index) do not follow symlinks.
-  Not covered: reads still follow symlinks (a linked `config.json` or `policy.json` is read, and a
-  file that does not parse falls back to defaults). The check and the write are separate steps, so
+  Reads of the repo-controlled files under `.swipium/` refuse a symlink the same way (since 2.5.0;
+  the same check, plus `O_NOFOLLOW` on the file itself), whether the link is the file, `.swipium/`
+  or a folder on the way: a linked `policy.json` is treated as invalid and ignored, so every
+  failure blocks and no `ciAllowMutations` entry applies (`swipium report` exits 2 on it, reports
+  carry the "policy.json was ignored" notice); a linked `config.json`, `fixtures.json`,
+  `test-data-policy.json` or `issues/policy.json` reads as absent, so the defaults apply
+  (`qa_start_session` warns about a linked `config.json`, `fixtures.json` or `policy.json`, and
+  `swipium scan` leaves a linked `config.json` unread and unwritten); a linked `test-suite.json` reads as an
+  empty suite flagged in the report, and merges into it are refused; a linked flow under
+  `.swipium/flows/` is refused by name with `UNSAFE_ACTION_REFUSED` and skipped by flow discovery,
+  `qa_smoke` and feature scope; linked page objects, POM tests, suites and state profiles are
+  skipped or refused. Not covered: Swipium's own generated data under `.swipium/` (app map,
+  issue log and index, explore memory, run history) is still read through a link, and a file that
+  does not parse falls back to defaults. The check and the read or write are separate steps, so
   another local process racing to swap a folder for a symlink in between is out of scope; a
   committed symlink is caught.
 - **git refusal**. Swipium refuses to spawn `git` itself or through `sh -c`-style payloads
@@ -442,8 +454,12 @@ their limits.
   for credentials again.
 - **Opt-in Android dumper writes to the device**. With `SWIPIUM_ANDROID_DUMPER=agent`, Swipium
   pushes a small dex jar to `/data/local/tmp/swipium-dumper.jar`, runs it through `app_process` as
-  the shell user and talks to it over an `adb forward` socket. The opt-in variable is the only gate
-  (there is no consent prompt yet). The agent holds the device's single UiAutomation connection
+  the shell user and talks to it over an `adb forward` socket. Besides the opt-in variable, the push
+  is gated by consent `android_dumper_push`, asked once per device per server process: operator
+  pre-approval (`SWIPIUM_CONSENT_PREAPPROVE`) or an out-of-band elicitation prompt; it has no
+  `requiresConsent` re-call, so the model cannot approve it. Declined or unavailable, Swipium keeps
+  using `uiautomator dump` and writes nothing. A device that already holds a byte-identical jar
+  (sha256) is not asked, since nothing is written. The agent holds the device's single UiAutomation connection
   until it exits (120 s after its last dump, or with Swipium). The jar and the `adb forward` entries
   are removed when Swipium stops the agent and when the server shuts down (best effort, about 1 s).
   The socket is an abstract Unix socket (`localabstract:swipium-dumper`) with no file permissions,

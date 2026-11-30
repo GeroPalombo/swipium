@@ -6,6 +6,7 @@
 // nextStep, missingPrecondition, workflow names, …) is scrubbed with the session redactor before
 // any format escapes it, so XML/JSON/Markdown escaping can never hide a secret from redaction.
 
+import { sliceChars } from '../lib/text.js';
 import { createHash } from 'node:crypto';
 import { stableHash as contentHash } from '../lib/stableHash.js';
 import type { AutomationReadinessStandard, ReadinessLabel } from './readiness.js';
@@ -983,15 +984,19 @@ const VISUAL_STEP_KINDS = new Set(['assertImage', 'assertOcrText', 'assertDiff']
 const VISUAL_EVIDENCE_KINDS = new Set<string>(['visual_match', 'ocr_locator', 'ocr_text']);
 
 /** A failed outcome the policy token `visual_diff` may match: the failing flow step is an image
- *  template / OCR / screenshot-diff assertion, or (without step detail) Swipium's own visual or OCR
- *  evidence. assertVisible / waitForVisible failures and agent verdicts (qa_note, qa_visual assert,
+ *  template / OCR / screenshot-diff assertion (step list, or a Swipium flow note's visualStep), or
+ *  (without step detail) Swipium's own visual or OCR evidence. assertVisible / waitForVisible failures and agent verdicts (qa_note, qa_visual assert,
  *  evidence manual_review) are never visual diffs, so a warnOn:["visual_diff"] policy cannot
  *  downgrade them. */
 export function isVisualFailure(n: ReportNote): boolean {
   if (n.outcome !== 'fail') return false;
   const failedStep = n.steps?.find((s) => !s.ok);
   if (failedStep) return VISUAL_STEP_KINDS.has(failedStep.kind);
-  return n.source !== 'qa_note' && !!n.evidenceKind && VISUAL_EVIDENCE_KINDS.has(n.evidenceKind);
+  if (n.source === 'qa_note' || n.origin === 'agent') return false;
+  // qa_flow_run and qa_smoke's saved flows record no step list on the outcome, only visualStep:
+  // the deciding (failed) step was assertImage / assertOcrText / assertDiff (flows/run.ts).
+  if (n.visualStep && n.origin === 'flow') return true;
+  return !!n.evidenceKind && VISUAL_EVIDENCE_KINDS.has(n.evidenceKind);
 }
 
 /** Name of the synthetic outcome a run that tested nothing gets. */
@@ -1039,10 +1044,17 @@ function junitTestcase(lines: string[], name: string, classname: string, timeSec
  *  repeat gets the hint (a screen) appended, then an index. */
 function uniqueCaseNames(): (base: string, hint?: string) => string {
   const used = new Set<string>();
+  // Next index to try per base: every lower one is taken already (used only grows), so the scan
+  // resumes there instead of from 2 (N cases sharing one name were O(N^2)).
+  const nextIndex = new Map<string, number>();
   return (base, hint) => {
     let name = base;
     if (used.has(name) && hint) name = `${base} [${hint}]`;
-    for (let k = 2; used.has(name); k++) name = `${base} #${k}`;
+    if (used.has(name)) {
+      let k = nextIndex.get(base) ?? 2;
+      for (name = `${base} #${k}`; used.has(name); name = `${base} #${++k}`);
+      nextIndex.set(base, k + 1);
+    }
     used.add(name);
     return name;
   };
@@ -1335,11 +1347,13 @@ export function toSarif(r: ReportData, policy?: PolicyDecision, options: SarifOp
   return JSON.stringify(sarif, null, 2);
 }
 
+export { sliceChars } from '../lib/text.js';
+
 /** Longest free-text cell in the job summary; one giant log dump must not eat the 1 MiB budget. */
 const SUMMARY_CELL_MAX = 2000;
 
 function summaryCell(s: string): string {
-  const clipped = s.length > SUMMARY_CELL_MAX ? `${s.slice(0, SUMMARY_CELL_MAX - 1)}…` : s;
+  const clipped = s.length > SUMMARY_CELL_MAX ? `${sliceChars(s, SUMMARY_CELL_MAX - 1)}…` : s;
   return tableCell(mdText(clipped)).replace(/\r?\n/g, '<br>');
 }
 
@@ -1464,11 +1478,13 @@ export function toGithubSummary(r: ReportData, policy?: PolicyDecision): string 
   return capSummary(L);
 }
 
-/** Join lines, dropping trailing ones (whole lines, never mid-table-row) past the byte cap. */
+/** Join lines, dropping trailing ones (whole lines, never mid-table-row) past the byte cap. The
+ *  closing pointer to the HTML report is kept after the truncation note. */
 function capSummary(lines: string[]): string {
   const full = lines.join('\n');
   if (Buffer.byteLength(full, 'utf8') <= GITHUB_SUMMARY_MAX_BYTES) return full;
-  const note = `\n\n> ⚠️ Summary truncated at ${Math.round(GITHUB_SUMMARY_MAX_BYTES / 1024)} KB (GitHub's step-summary limit is 1 MiB). See the JUnit/SARIF/Markdown exports for the full report.`;
+  const pointer = lines[lines.length - 1] === GITHUB_SUMMARY_FULL_REPORT ? `\n\n${GITHUB_SUMMARY_FULL_REPORT}` : '';
+  const note = `\n\n> ⚠️ Summary truncated at ${Math.round(GITHUB_SUMMARY_MAX_BYTES / 1024)} KB (GitHub's step-summary limit is 1 MiB). See the JUnit/SARIF/Markdown exports for the full report.${pointer}`;
   const budget = GITHUB_SUMMARY_MAX_BYTES - Buffer.byteLength(note, 'utf8');
   const kept: string[] = [];
   let used = 0;

@@ -1,6 +1,7 @@
 // Opt-in persistent Android dumper (SWIPIUM_ANDROID_DUMPER=agent). The adb seam (lib/spawn.run)
 // is mocked; a local TCP server stands in for the forwarded on-device agent.
 
+import { createHash } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
 import net from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +9,31 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 type RunResult = { code: number | null; stdout: string; stderr: string; timedOut: boolean };
 const res = (stdout: string): RunResult => ({ code: 0, stdout, stderr: '', timedOut: false });
 const runMock = vi.hoisted(() => vi.fn());
+// `app_process` launches go through child_process.spawn: `onAgentLaunch` stands in for the device
+// (a fake child that prints READY); every other spawn is the real one.
+const agentLaunch = vi.hoisted(() => ({ onAgentLaunch: undefined as undefined | (() => void) }));
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  const spawn = ((cmd: string, args: readonly string[], opts: unknown) => {
+    if (cmd !== 'adb' || !args.some((a) => a.includes('app_process')) || !agentLaunch.onAgentLaunch)
+      return (actual.spawn as (...a: unknown[]) => unknown)(cmd, args, opts);
+    const child = Object.assign(new EventEmitter(), {
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      exitCode: null,
+      signalCode: null,
+      unref: () => undefined,
+      kill: () => true,
+    });
+    agentLaunch.onAgentLaunch();
+    setImmediate(() => child.stdout.write('READY\n'));
+    return child;
+  }) as unknown as typeof actual.spawn;
+  return { ...actual, spawn };
+});
 
 vi.mock('../src/lib/spawn.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/lib/spawn.js')>();
@@ -17,6 +43,7 @@ vi.mock('../src/lib/spawn.js', async (importOriginal) => {
 const dumper = await import('../src/drivers/androidDumper.js');
 const { DirectDriver } = await import('../src/drivers/DirectDriver.js');
 const { parseSnapshot } = await import('../src/snapshot/parse.js');
+const { runWithConsentScope } = await import('../src/consent/consent.js');
 
 // Real agent output from emulator-5554 (API 36) on the Settings home screen. It was
 // byte-identical to `adb exec-out uiautomator dump /dev/tty` on the same screen.
@@ -47,7 +74,10 @@ beforeEach(() => {
   process.env.SWIPIUM_ANDROID_DUMPER = 'agent';
 });
 afterEach(async () => {
+  agentLaunch.onAgentLaunch = undefined;
   delete process.env.SWIPIUM_ANDROID_DUMPER;
+  delete process.env.SWIPIUM_CONSENT_PREAPPROVE;
+  vi.restoreAllMocks();
   await new Promise<void>((r) => (server ? server.close(() => r()) : r()));
   server = undefined;
 });
@@ -110,6 +140,7 @@ describe('DirectDriver.dumpXml with SWIPIUM_ANDROID_DUMPER=agent', () => {
   });
 
   it('falls back when the agent cannot be started (push fails)', async () => {
+    process.env.SWIPIUM_CONSENT_PREAPPROVE = 'android_dumper_push';
     runMock.mockImplementation((_c: string, args: string[]) => {
       if (args.includes('forward') && !args.includes('--remove')) return Promise.resolve(res('1\n')); // nothing listens
       if (args.includes('push')) return Promise.reject(new Error('adb: error: failed to copy'));
@@ -129,6 +160,133 @@ describe('DirectDriver.dumpXml with SWIPIUM_ANDROID_DUMPER=agent', () => {
     expect(runMock.mock.calls.map(([, a]) => (a as string[]).join(' '))).toEqual([
       '-s emulator-agent-off exec-out uiautomator dump /dev/tty',
     ]);
+  });
+});
+
+describe('jar push consent (android_dumper_push)', () => {
+  type Answer = 'approved' | 'declined' | 'cancelled' | 'unavailable';
+
+  /** adb seam for a device with no agent running yet: PING fails until the (fake) app_process
+   *  launch, sha256sum answers `remoteSha`, push is counted, exec-out serves EXEC_OUT_XML. */
+  async function device(remoteSha = '') {
+    const state = { pushed: 0, started: false };
+    const port = await fakeAgent((l) =>
+      l === 'PING' ? (state.started ? 'PONG\n' : 'NOPE\n') : l.startsWith('DUMP') ? AGENT_XML : 'BYE\n',
+    );
+    agentLaunch.onAgentLaunch = () => (state.started = true);
+    runMock.mockImplementation(async (_c: string, args: string[]) => {
+      if (args.includes('forward') && !args.includes('--remove')) return res(`${port}\n`);
+      if (args.includes('sha256sum')) return res(remoteSha ? `${remoteSha}  /data/local/tmp/swipium-dumper.jar\n` : '');
+      if (args.includes('push')) {
+        state.pushed++;
+        return res('1 file pushed');
+      }
+      if (args.includes('exec-out')) return res(EXEC_OUT_XML);
+      return res('');
+    });
+    return state;
+  }
+
+  /** Run a dump inside a tool call whose client answers the consent prompt with `answer`. */
+  function dumpWithPrompt(d: InstanceType<typeof DirectDriver>, provider: (...a: unknown[]) => Promise<Answer>) {
+    return runWithConsentScope(undefined, () => d.dumpXml(), { provider });
+  }
+
+  const warns = () => {
+    const spy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    return () =>
+      spy.mock.calls
+        .map((c) => String(c[0]))
+        .filter((l) => l.includes('not pushing the jar without consent'))
+        .map((l) => JSON.parse(l) as Record<string, unknown>);
+  };
+
+  it('granted in the prompt: pushes the jar and dumps through the agent', async () => {
+    const st = await device();
+    const provider = vi.fn(async () => 'approved' as Answer);
+    const d = new DirectDriver('emulator-consent-ok');
+    expect(await dumpWithPrompt(d, provider)).toBe(AGENT_XML);
+    expect(provider).toHaveBeenCalledTimes(1);
+    const [req] = provider.mock.calls[0] as unknown as [{ action: string; risk: string; exactCommand: string; affects: unknown }];
+    expect(req).toMatchObject({ action: 'android_dumper_push', risk: 'low', affects: { device: 'emulator-consent-ok' } });
+    expect(req.exactCommand).toMatch(/^adb -s emulator-consent-ok push .*swipium-dumper\.jar \/data\/local\/tmp\/swipium-dumper\.jar$/);
+    expect(st.pushed).toBe(1);
+    await dumper.stopAndroidDumper('emulator-consent-ok');
+  });
+
+  it('a second push to the same device does not re-prompt', async () => {
+    const st = await device();
+    const provider = vi.fn(async () => 'approved' as Answer);
+    const d = new DirectDriver('emulator-consent-twice');
+    expect(await dumpWithPrompt(d, provider)).toBe(AGENT_XML);
+    // Stopping the agent removes the jar, so the next dump has to push it again: no new prompt.
+    await dumper.stopAndroidDumper('emulator-consent-twice');
+    st.started = false;
+    expect(await dumpWithPrompt(d, provider)).toBe(AGENT_XML);
+    expect(provider).toHaveBeenCalledTimes(1);
+    expect(st.pushed).toBe(2);
+    await dumper.stopAndroidDumper('emulator-consent-twice');
+  });
+
+  it('declined: falls back to uiautomator dump with one warning, no push, never asks again', async () => {
+    const st = await device();
+    const get = warns();
+    const provider = vi.fn(async () => 'declined' as Answer);
+    const d = new DirectDriver('emulator-consent-no');
+    expect(await dumpWithPrompt(d, provider)).toBe(EXEC_OUT_XML);
+    expect(await dumpWithPrompt(d, provider)).toBe(EXEC_OUT_XML);
+    expect(provider).toHaveBeenCalledTimes(1);
+    expect(st.pushed).toBe(0);
+    const calls = runMock.mock.calls.map(([, a]) => (a as string[]).join(' '));
+    // Nothing written or removed on the device (no failure cleanup), and the agent is off now:
+    // the second dump went straight to exec-out.
+    expect(calls.some((c) => c.includes('rm -f'))).toBe(false);
+    expect(calls.filter((c) => c.includes('forward tcp:0'))).toHaveLength(1);
+    expect(dumper.androidDumperUsable('emulator-consent-no')).toBe(false);
+    const w = get();
+    expect(w).toHaveLength(1);
+    expect(w[0]).toMatchObject({ level: 'warn', serial: 'emulator-consent-no', outcome: 'declined' });
+  });
+
+  it('no way to ask (no elicitation, not pre-approved): falls back with a pre-approval hint', async () => {
+    const st = await device();
+    const get = warns();
+    const d = new DirectDriver('emulator-consent-none');
+    expect(await d.dumpXml()).toBe(EXEC_OUT_XML);
+    expect(await d.dumpXml()).toBe(EXEC_OUT_XML); // cooling down: straight to exec-out
+    expect(st.pushed).toBe(0);
+    const w = get();
+    expect(w).toHaveLength(1);
+    expect(w[0]).toMatchObject({ outcome: 'unavailable' });
+    expect(String(w[0].hint)).toContain('SWIPIUM_CONSENT_PREAPPROVE=android_dumper_push');
+  });
+
+  it('pre-approved by the operator: pushes without prompting', async () => {
+    process.env.SWIPIUM_CONSENT_PREAPPROVE = 'android_dumper_push';
+    const st = await device();
+    const provider = vi.fn(async () => 'declined' as Answer);
+    expect(await dumpWithPrompt(new DirectDriver('emulator-consent-pre'), provider)).toBe(AGENT_XML);
+    expect(provider).not.toHaveBeenCalled();
+    expect(st.pushed).toBe(1);
+    await dumper.stopAndroidDumper('emulator-consent-pre');
+  });
+
+  it('a byte-identical jar already on the device needs no push and no prompt', async () => {
+    const sha = createHash('sha256').update(readFileSync(dumper.agentJarPath())).digest('hex');
+    const st = await device(sha);
+    const provider = vi.fn(async () => 'declined' as Answer);
+    expect(await dumpWithPrompt(new DirectDriver('emulator-consent-same'), provider)).toBe(AGENT_XML);
+    expect(provider).not.toHaveBeenCalled();
+    expect(st.pushed).toBe(0);
+    await dumper.stopAndroidDumper('emulator-consent-same');
+  });
+
+  it('a different jar on the device is replaced, so it asks', async () => {
+    const st = await device('0'.repeat(64));
+    const provider = vi.fn(async () => 'declined' as Answer);
+    expect(await dumpWithPrompt(new DirectDriver('emulator-consent-other'), provider)).toBe(EXEC_OUT_XML);
+    expect(provider).toHaveBeenCalledTimes(1);
+    expect(st.pushed).toBe(0);
   });
 });
 

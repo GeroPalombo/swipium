@@ -59,7 +59,7 @@ import { registerAppControl } from './tools/appControl.js';
 import { registerIos } from './tools/ios.js';
 import { registerWda } from './tools/wda.js';
 import { registerClearOverlay } from './tools/clearOverlay.js';
-import { registerJobs, maxWaitSettingWarning } from './tools/jobs.js';
+import { registerJobs, maxWaitSettingWarning, jobPollCall, RECOMMENDED_JOB_WAIT_MS } from './tools/jobs.js';
 import { registerGetArtifact, readArtifactResource } from './tools/getArtifact.js';
 import { registerNote } from './tools/note.js';
 import { registerVisual } from './tools/visual.js';
@@ -622,7 +622,7 @@ export function runningJobNote(sessions: SessionStore, tool: string, sessionId: 
   if (!s) return undefined;
   for (const j of s.jobs.values()) {
     if (j.status !== 'running' || HOST_ONLY_JOB_PREFIXES.some((p) => j.kind.startsWith(p))) continue;
-    return `job ${j.jobId} is still driving this device; actions may interleave. Poll qa_job_status or qa_job_cancel first.`;
+    return `job ${j.jobId} is still driving this device; actions may interleave. Poll ${jobPollCall(sessionId, j.jobId)} or qa_job_cancel first.`;
   }
   return undefined;
 }
@@ -725,13 +725,20 @@ export const TOOL_OUTPUT_SCHEMAS: Partial<Record<ToolName, Record<string, unknow
       jobId: { type: 'string' },
       kind: { type: 'string' },
       status: { type: 'string', enum: ['running', 'done', 'failed', 'cancelled'] },
+      // Read-time job contract (src/tools/jobs.ts jobContract; documented in docs/tools.md).
+      terminal: { type: 'boolean' },
+      state: { type: 'string' },
+      startedAt: { type: 'string' },
+      endedAt: { type: ['string', 'null'] },
+      durationMs: { type: ['number', 'null'] },
+      failureCode: { type: ['string', 'null'] },
       progressDetail: {},
       result: {},
       error: {},
       artifactUris: { type: 'array', items: { type: 'string' } },
       waited: { type: 'object', properties: { waitedMs: { type: 'number' }, timedOut: { type: 'boolean' } } },
     },
-    required: ['ok', 'jobId', 'kind', 'status'],
+    required: ['ok', 'jobId', 'kind', 'status', 'terminal', 'state', 'startedAt', 'endedAt', 'durationMs', 'failureCode'],
     additionalProperties: true,
   },
   qa_act: {
@@ -854,14 +861,23 @@ function installResponseModeWrapper(
       // Protocol 2026-07-28: a retry answering our consent InputRequiredResult echoes requestState.
       const state =
         routing.era === 'modern' && typeof callCtx?.mcpReq?.requestState === 'function' ? callCtx.mcpReq.requestState() : undefined;
+      // A consent asked from inside the call's work (consent.ts requestInlineConsent, e.g. the
+      // Android dumper's jar push) reaches the human through this call: 2025 era only (2026-07-28
+      // has no server-to-client request to await mid-call, so such consents fall back there).
+      const inlineElicitation =
+        routing.era !== 'modern' && routing.provider
+          ? { provider: routing.provider, signal: callSignal, relatedRequestId: callCtx?.mcpReq?.id }
+          : undefined;
       const run = async (callArgs: unknown[]) => {
         const { value, resolved } = await runWithSignal(callSignal, () =>
           runWithProgressSink(progressSink, () =>
             withRootResolutionRecording(async () =>
               // The scope follows the args actually run: an approved re-invocation may carry the
               // session its envelope created (consentReinvokeArgs).
-              runWithConsentScope((callArgs[0] as { sessionId?: string } | undefined)?.sessionId, () =>
-                runWithResponseMode(mode, () => handler(...callArgs)),
+              runWithConsentScope(
+                (callArgs[0] as { sessionId?: string } | undefined)?.sessionId,
+                () => runWithResponseMode(mode, () => handler(...callArgs)),
+                inlineElicitation,
               ),
             ),
           ),
@@ -929,7 +945,7 @@ export function staleClientReplacement(name: string, args: Record<string, unknow
     if (action === 'screenshot') return 'qa_screenshot { sessionId }';
     if (action.startsWith('wda_')) return `qa_wda { sessionId, action: "${action.slice(4) || 'status'}" }`;
   }
-  if (name === 'qa_wait' && args?.for === 'job_done') return 'qa_job_status { sessionId, jobId, waitMs }';
+  if (name === 'qa_wait' && args?.for === 'job_done') return `qa_job_status { sessionId, jobId, waitMs:${RECOMMENDED_JOB_WAIT_MS} }`;
   return undefined;
 }
 
@@ -1511,7 +1527,7 @@ export function cancelAllRunningJobs(sessions: Pick<SessionStore, 'list' | 'canc
     for (const j of [...(s.jobs?.values() ?? [])]) {
       if (j.status !== 'running') continue;
       try {
-        if (sessions.cancelJob(s, j.jobId)) n++;
+        if (sessions.cancelJob(s, j.jobId, 'cancelled at server shutdown')) n++;
       } catch (e) {
         log('warn', 'shutdown: cancel job failed', { sessionId: s.id, jobId: j.jobId, err: String(e) });
       }
