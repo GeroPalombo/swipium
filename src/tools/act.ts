@@ -649,9 +649,28 @@ export function registerAct(server: McpServer, sessions: SessionStore): void {
                     failureCode: 'BACKEND_UNSUPPORTED',
                     nextSteps: ['Use a WDA-backed iOS session, or wait by text/id/ref on this backend.'],
                   });
-                while (Date.now() < deadline) {
+                // Checked at least once, even when timeoutMs leaves no time for a second poll.
+                for (;;) {
                   throwIfCancelled();
-                  if ((await d.existsBySelector(native.using, native.value)) !== !!want.gone) {
+                  let exists: boolean;
+                  try {
+                    exists = await d.existsBySelector(native.using, native.value);
+                  } catch (e) {
+                    // WDA could not answer (down, timed out, rejected the selector): never a verdict.
+                    const failureCode = classifyFlowDriverError(e);
+                    if (failureCode === 'CANCELLED') throw e;
+                    return qaError({
+                      what: `wait could not check ${native.using}=${native.value}: ${e instanceof Error ? e.message : String(e)}`,
+                      changedState: false,
+                      retrySafe: failureCode !== 'INVALID_SELECTOR',
+                      failureCode,
+                      nextSteps:
+                        failureCode === 'INVALID_SELECTOR'
+                          ? ['Fix the native selector value; WDA rejected it.']
+                          : ['Check WebDriverAgent with qa_wda {action:"status"}, then retry the wait.'],
+                    });
+                  }
+                  if (exists !== !!want.gone) {
                     return qaOk(
                       want.gone
                         ? { action, gone: true, selector: want?.selector, via: 'native-selector' }
@@ -659,7 +678,8 @@ export function registerAct(server: McpServer, sessions: SessionStore): void {
                       `wait: ${want.gone ? 'gone' : 'found'} ${native.using}=${native.value}`,
                     );
                   }
-                  await sleepOrCancel(400);
+                  if (Date.now() >= deadline) break;
+                  await sleepOrCancel(Math.min(400, Math.max(0, deadline - Date.now())));
                 }
                 return qaError({
                   what: `wait timed out (${timeoutMs}ms) for ${JSON.stringify(want)}`,

@@ -255,6 +255,43 @@ describe('qa_act wait checks the screen', () => {
   });
 });
 
+describe('qa_act wait by native selector', () => {
+  const sel = { using: 'accessibility id', value: 'banner' };
+  async function withExists(name: string, exists: (using: string, value: string) => Promise<boolean>) {
+    h = await harness(name);
+    const d = new FakeDriver(buttonScreen('Home', 3));
+    (d as unknown as { existsBySelector: typeof exists }).existsBySelector = exists;
+    return { id: await h.start(d) };
+  }
+
+  it('a WDA that cannot answer is WDA_UNREACHABLE, never gone:true', async () => {
+    const { id } = await withExists('wait-native-down', async () => {
+      throw new Error('WDA unreachable: fetch failed');
+    });
+    const s = structured(await h!.call('qa_act', { sessionId: id, action: 'wait', for: { selector: sel, gone: true }, timeoutMs: 1000 }));
+    expect(s).toMatchObject({ ok: false, failureCode: 'WDA_UNREACHABLE' });
+  });
+
+  it('a selector WDA rejects is INVALID_SELECTOR', async () => {
+    const { id } = await withExists('wait-native-invalid', async () => {
+      throw new Error('invalid selector: WDA rejected predicate string=name ==');
+    });
+    const s = structured(await h!.call('qa_act', { sessionId: id, action: 'wait', for: { selector: sel }, timeoutMs: 1000 }));
+    expect(s).toMatchObject({ ok: false, failureCode: 'INVALID_SELECTOR' });
+  });
+
+  it('timeoutMs 0 still checks once', async () => {
+    let calls = 0;
+    const { id } = await withExists('wait-native-zero', async () => {
+      calls++;
+      return true;
+    });
+    const s = structured(await h!.call('qa_act', { sessionId: id, action: 'wait', for: { selector: sel }, timeoutMs: 0 }));
+    expect(s).toMatchObject({ ok: true, found: true });
+    expect(calls).toBe(1);
+  });
+});
+
 describe('target.index', () => {
   async function twoDeletes() {
     h = await harness('index');
