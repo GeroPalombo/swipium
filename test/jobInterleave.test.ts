@@ -42,7 +42,9 @@ describe('running job interleave note', () => {
 
   it('decides per the device-driving allowlist', () => {
     const note = runningJobNote(ctx.sessions, 'qa_act', sessionId);
-    expect(note).toBe(`job ${jobId} is still driving this device; actions may interleave. Poll qa_job_status or qa_job_cancel first.`);
+    expect(note).toBe(
+      `job ${jobId} is still driving this device; actions may interleave. Poll qa_job_status { sessionId:"${sessionId}", jobId:"${jobId}", waitMs:45000 } or qa_job_cancel first.`,
+    );
     for (const t of ['qa_app_control', 'qa_flow_run', 'qa_prepare_target', 'qa_ios', 'qa_network', 'qa_visual', 'qa_explore']) {
       expect(runningJobNote(ctx.sessions, t, sessionId), t).toBe(note);
     }
@@ -83,7 +85,7 @@ describe('running job interleave note', () => {
     const r = (await client.callTool({ name: 'qa_network', arguments: { sessionId, action: 'status' } })) as CallToolResult;
     expect(text(r)).toContain(`job ${jobId} is still driving this device`);
     expect((r.structuredContent as { notes?: string[] }).notes).toContain(
-      `job ${jobId} is still driving this device; actions may interleave. Poll qa_job_status or qa_job_cancel first.`,
+      `job ${jobId} is still driving this device; actions may interleave. Poll qa_job_status { sessionId:"${sessionId}", jobId:"${jobId}", waitMs:45000 } or qa_job_cancel first.`,
     );
   });
 

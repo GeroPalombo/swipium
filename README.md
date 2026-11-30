@@ -28,11 +28,11 @@ You:    Approve                                               (one prompt covers
 Agent > qa_job_status { sessionId: "3f9c2a1b", jobId: "a41c09e2", waitMs: 45000 }
         status: "done", result.state: "completed"
         reportHead: "RELEASE RISK: SHIP … Health: native OK, app OK … Open the report: …/report/report.html"
-        nextRecommendedAction: qa_get_artifact { uri: "swipium://session/3f9c2a1b/report/…-summary.md" }
+        nextRecommendedAction: { tool: "none", args: { reportHtmlPath: "…/report/report.html" } }   (relay reportHead)
 Agent:  The app launched and passed the smoke checks with no crashes or error screens.
 ```
 
-Three calls: start the run, wait for it, and (only when the inlined head isn't enough) read `report.md`. The report behind that summary, rendered with `npx swipium report --latest --format markdown`, includes:
+Two calls: start the run and wait for it. The result carries the report head inline, so the agent relays it and gives you `report.html`; `report.md` holds the same summary. The report behind that summary, rendered with `npx swipium report --latest --format markdown`, includes:
 
 ```markdown
 **Release risk: 🟢 SHIP**
@@ -127,7 +127,7 @@ Clients that support MCP prompts can use the built-in ones instead: `swipium_set
 qa_test_this {waitForCompletion:true}  >  consent  >  job
                                                        │
          qa_job_status {waitMs}  <─── still running ───┘
-           ├─ completed          >  reportHead inline; more in report.md (qa_get_artifact)
+           ├─ completed          >  relay reportHead (inline), give the report.html path
            ├─ blocked / unsafe   >  the fix in nextRecommendedAction
            └─ needs_input        >  ask you one question  >  qa_continue_from_blocker (resumes the run)
 ```

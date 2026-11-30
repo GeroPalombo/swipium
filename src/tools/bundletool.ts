@@ -7,6 +7,7 @@ import { statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { qaError, qaOk, unknownSessionError } from '../lib/result.js';
+import { jobPollCall } from './jobs.js';
 import { qaFail } from '../oracle/failures.js';
 import { requireConsent, consumeConsent } from '../consent/consent.js';
 import { resolveArtifact } from '../artifacts/resolve.js';
@@ -157,7 +158,7 @@ export function registerBundletool(server: McpServer, sessions: SessionStore): v
             install: !!install,
             bundletool: launcher.describe,
           },
-          `Building${install ? ' + installing' : ''} a device-specific APK set from ${aabPath} as job ${job.jobId} (${launcher.describe}). Poll qa_job_status.`,
+          `Building${install ? ' + installing' : ''} a device-specific APK set from ${aabPath} as job ${job.jobId} (${launcher.describe}). Poll ${jobPollCall(session.id, job.jobId)}.`,
         );
       }
       void runWithSignal(sessions.abortSignal(session, job.jobId), () => runConvert(sessions, session, job, aabPath, !!force)).catch(
@@ -165,7 +166,7 @@ export function registerBundletool(server: McpServer, sessions: SessionStore): v
       );
       return qaOk(
         { jobId: job.jobId, status: 'running', kind: job.kind, aab: aabPath, mode: 'universal', bundletool: launcher.describe },
-        `Converting ${aabPath} > universal APK as job ${job.jobId} (${launcher.describe}). Poll qa_job_status.`,
+        `Converting ${aabPath} > universal APK as job ${job.jobId} (${launcher.describe}). Poll ${jobPollCall(session.id, job.jobId)}.`,
       );
     },
   );

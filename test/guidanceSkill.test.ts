@@ -119,6 +119,10 @@ describe('MCP prompts', () => {
     expect(repro).toContain('report.md');
     expect(repro).toContain('qa_flow_run {sessionId, flowYaml}');
     expect(repro).toContain('qa_app_control');
+    // A pass/fail qa_note takes its own checkpoint screenshot: no qa_screenshot + artifactUris step.
+    expect(repro).toContain('takes its own checkpoint screenshot');
+    expect(repro).not.toContain('artifactUris');
+    expect(repro).not.toContain('qa_screenshot {sessionId, reason}');
     expect(text('swipium_full_smoke')).toContain('SWIPIUM_TEST_PASSWORD');
     for (const name of prompts.keys()) expect(text(name, { bug: 'x', feature: 'y' }), name).not.toContain('qa_explain_blocker');
   });
@@ -130,6 +134,28 @@ describe('qa_status orientation', () => {
     expect(groups.length).toBeGreaterThan(0);
     for (const g of groups) expect(Object.keys(g).sort()).toEqual(['group', 'purpose']);
     expect(orientation().firstCall.args).toMatchObject({ mode: 'execute', waitForCompletion: true });
+  });
+
+  it('nextBestAction matches firstCall, and the poll step names a waitMs value', () => {
+    for (const goal of [undefined, 'smoke'] as const) {
+      const o = orientation(goal);
+      expect(o.nextBestAction.tool).toBe(o.firstCall.tool);
+      expect(o.nextBestAction.args).toEqual(o.firstCall.args);
+    }
+    expect(orientation().polling.args.waitMs).toBeGreaterThan(0);
+  });
+});
+
+describe('skill and bug-repro guidance (2.4.1)', () => {
+  it('a completed run relays reportHead; report.md only without one', () => {
+    expect(SKILL_MD).toMatch(/completed: relay reportHead .*reportHtmlPath.*without reportHead \(qa_test_feature\): read report\.md/);
+  });
+  it('a pass/fail qa_note takes its own checkpoint: no separate qa_screenshot or artifactUris', () => {
+    expect(SKILL_MD).toContain('takes its own checkpoint screenshot');
+  });
+  it('qa_generate flow says save:true, and core mode names qa_flow_run plan', () => {
+    expect(SKILL_MD).toContain('qa_generate {sessionId, target:"flow", save:true}');
+    expect(SKILL_MD).toContain('qa_flow_run {mode:"plan", flowYaml}');
   });
 });
 

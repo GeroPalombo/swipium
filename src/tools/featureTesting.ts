@@ -8,6 +8,7 @@
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { qaOk, qaError, unknownSessionError } from '../lib/result.js';
+import { jobPollCall } from './jobs.js';
 import { qaNeedsInput } from '../lib/needsInput.js';
 import { getDriver } from '../session/attach.js';
 import { startProgress } from '../session/progress.js';
@@ -274,7 +275,7 @@ export function registerFeatureTesting(server: McpServer, sessions: SessionStore
           appMapUri: r.ctx.appMapUri,
           mapFeatureId: scopeResult.mapFeatureId ?? null,
         },
-        `🎯 focused test of "${scopeResult.primary.title}" started as job ${job.jobId}. Poll qa_job_status { sessionId:"${session.id}", jobId:"${job.jobId}" } for the report, map delta, cases, and blockers.`,
+        `🎯 focused test of "${scopeResult.primary.title}" started as job ${job.jobId}. Poll ${jobPollCall(session.id, job.jobId)} for the report, map delta, cases, and blockers.`,
       );
     },
   );
@@ -314,13 +315,19 @@ async function runFeatureTestJob(sessions: SessionStore, session: Session, job: 
       if (!prepared.ok) {
         const result = (prepared.result.structuredContent ?? {}) as Record<string, unknown>;
         const what = String(result.what ?? 'device preparation failed');
-        upd({ status: 'failed', error: what, result, resultText: `❌ ${what}`, endedAt: Date.now() });
+        const code = typeof result.failureCode === 'string' && result.failureCode ? result.failureCode : 'UNKNOWN';
+        upd({ status: 'failed', error: `${code}: ${what}`, result, resultText: `❌ ${what}`, endedAt: Date.now() });
         return;
       }
     }
-    const { driver } = await getDriver(session);
+    const { driver, blocked: noDriver } = await getDriver(session);
     if (!driver) {
-      upd({ status: 'failed', error: 'no driver', resultText: '❌ no driver bound', endedAt: Date.now() });
+      upd({
+        status: 'failed',
+        error: noDriver ? `${noDriver.failureCode}: ${noDriver.detail}` : 'NO_DEVICE: no driver bound',
+        resultText: '❌ no driver bound',
+        endedAt: Date.now(),
+      });
       return;
     }
 
@@ -524,6 +531,6 @@ async function runFeatureTestJob(sessions: SessionStore, session: Session, job: 
   } catch (e) {
     if (signal?.aborted) return;
     log('error', 'feature test job failed', { jobId: job.jobId, err: String(e) });
-    upd({ status: 'failed', error: String(e), resultText: `❌ feature test error: ${String(e)}`, endedAt: Date.now() });
+    upd({ status: 'failed', error: `UNKNOWN: ${String(e)}`, resultText: `❌ feature test error: ${String(e)}`, endedAt: Date.now() });
   }
 }

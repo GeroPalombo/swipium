@@ -33,7 +33,12 @@ export interface TypedBlocker {
   howToFix: string;
 }
 
+/** `tool` value of a next action that is not a tool call: do what `why` says (a completed run's
+ *  next step is relaying its inline reportHead to the user, which needs no further call). */
+export const NO_TOOL_CALL = 'none';
+
 export interface NextRecommendedAction {
+  /** The tool to call, or NO_TOOL_CALL ('none') when the step needs no call. */
   tool: string;
   args: Record<string, unknown>;
   why: string;

@@ -943,11 +943,13 @@ export class SessionStore {
     this.persist(s);
     return true;
   }
-  cancelJob(s: Session, jobId: string): boolean {
+  /** Cancel a running job (aborts its scope). `reason` goes into the job's error after "CANCELLED: ". */
+  cancelJob(s: Session, jobId: string, reason = 'cancelled by qa_job_cancel'): boolean {
     const j = s.jobs.get(jobId);
     if (!j || j.status !== 'running') return false;
     s.aborts.get(jobId)?.abort();
     j.status = 'cancelled';
+    j.error = `CANCELLED: ${reason}`;
     j.endedAt = Date.now();
     this.persist(s);
     return true;
@@ -1196,6 +1198,9 @@ export class SessionStore {
         if (j.status === 'running') {
           j.status = 'failed';
           j.error = 'server restarted while job was running (child process gone)';
+          // The job ended when this server's predecessor stopped; loading is the first time it is known.
+          j.endedAt ??= Date.now();
+          j.result = { ...(j.result ?? {}), failureCode: 'UNKNOWN' };
         }
       }
       // Orphaned-process handling: a prior server persisted its Metro pid. If no live

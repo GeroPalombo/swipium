@@ -8,7 +8,7 @@ import { cancelledResult, qaAnnotate, qaOk, qaError, unknownSessionError } from 
 import { currentSignal, isAbortError, sleepOrCancel } from '../lib/abortScope.js';
 import { progressLine } from '../session/progress.js';
 import { jobProgressReporter } from '../lib/progressNotify.js';
-import type { SessionStore } from '../session/store.js';
+import type { JobRecord, SessionStore } from '../session/store.js';
 
 /** Default upper bound for qa_job_status waitMs (and the qa_test_this waitForCompletion window).
  *  One long-poll must end before the client's tool timeout (Codex defaults to 60 s, others are
@@ -54,12 +54,65 @@ export function waitBudgetUsedMs(): number {
 }
 /** The waitMs the instructions and nextSteps recommend: under MAX_JOB_WAIT_MS with headroom. */
 export const RECOMMENDED_JOB_WAIT_MS = 45_000;
+/** The exact poll call the "job started / still running" hints name: always with a waitMs, since
+ *  the default 0 returns at once and turns polling into a busy loop. */
+export function jobPollCall(sessionId: string, jobId: string): string {
+  return `qa_job_status { sessionId:"${sessionId}", jobId:"${jobId}", waitMs:${RECOMMENDED_JOB_WAIT_MS} }`;
+}
 /** The effective cap minus the same 5 s headroom (45000 by default): the default qa_test_this
  *  waitForCompletion window. */
 export function defaultWaitMs(env: NodeJS.ProcessEnv = process.env): number {
   return Math.max(MAX_WAIT_FLOOR_MS, maxWaitMs(env) - 5_000);
 }
 const JOB_POLL_INTERVAL_MS = 500;
+
+/** The read-time job contract every qa_job_status result carries, whatever the job kind. */
+export interface JobContract {
+  /** true once status is not "running" (done, failed or cancelled): stop polling. */
+  terminal: boolean;
+  /** The job's outcome: result.state when the job reports one (qa_test_this: completed | blocked |
+   *  unsafe | needs_input), else running | completed | failed | cancelled from status. */
+  state: string;
+  /** ISO time the job started / ended (null while running, or for an old record without an end). */
+  startedAt: string;
+  endedAt: string | null;
+  /** Run time so far (running) or in total; null when a terminal record has no end time. */
+  durationMs: number | null;
+  /** result.failureCode, else the "CODE:" prefix of error, else CANCELLED (cancelled) or UNKNOWN
+   *  (failed); null for a running job or a job that finished without one. */
+  failureCode: string | null;
+}
+
+const STATUS_STATE: Record<JobRecord['status'], string> = {
+  running: 'running',
+  done: 'completed',
+  failed: 'failed',
+  cancelled: 'cancelled',
+};
+
+/** Derive the JobContract from a stored job record (no side effects). Exported for tests. */
+export function jobContract(job: JobRecord, now: number = Date.now()): JobContract {
+  const terminal = job.status !== 'running';
+  const result = job.result as { state?: unknown; failureCode?: unknown } | undefined;
+  const state = typeof result?.state === 'string' && result.state ? result.state : STATUS_STATE[job.status];
+  const end = terminal && typeof job.endedAt === 'number' ? job.endedAt : undefined;
+  let failureCode: string | null = null;
+  if (terminal) {
+    const prefix = typeof job.error === 'string' ? /^([A-Z][A-Z0-9_]*):/.exec(job.error)?.[1] : undefined;
+    failureCode =
+      (typeof result?.failureCode === 'string' && result.failureCode ? result.failureCode : undefined) ??
+      prefix ??
+      (job.status === 'cancelled' ? 'CANCELLED' : job.status === 'failed' ? 'UNKNOWN' : null);
+  }
+  return {
+    terminal,
+    state,
+    startedAt: new Date(job.startedAt).toISOString(),
+    endedAt: end !== undefined ? new Date(end).toISOString() : null,
+    durationMs: terminal ? (end !== undefined ? Math.max(0, end - job.startedAt) : null) : Math.max(0, now - job.startedAt),
+    failureCode,
+  };
+}
 
 export function registerJobs(server: McpServer, sessions: SessionStore): void {
   server.registerTool(
@@ -128,6 +181,7 @@ export function registerJobs(server: McpServer, sessions: SessionStore): void {
           jobId: job.jobId,
           kind: job.kind,
           status: job.status,
+          ...jobContract(job),
           progress: job.progress,
           progressDetail: job.progressDetail ?? null,
           error: job.error,
@@ -136,10 +190,15 @@ export function registerJobs(server: McpServer, sessions: SessionStore): void {
           ...(waited ? { waited } : {}),
         },
         `job ${job.jobId} [${job.kind}] = ${job.status}${progLine ? `\n  ${progLine}` : job.progress ? ` (${job.progress})` : ''}${job.resultText ? `\n${job.resultText}` : ''}${job.error ? `\nerror: ${job.error}` : ''}` +
-          (waited?.timedOut ? `\nstill running after ${waited.waitedMs}ms, call again (waitMs) or qa_job_cancel.` : ''),
+          (waited?.timedOut
+            ? `\nstill running after ${waited.waitedMs}ms. Next: ${jobPollCall(sessionId, job.jobId)} again, or qa_job_cancel.`
+            : ''),
         // The job's resultText and the still-running hint are not payload fields: keep them all,
-        // unless the result carries the inline report head (already a payload field): headline only.
-        { structuredSummary: (job.result as { reportHead?: unknown } | undefined)?.reportHead ? 'headline' : 'full' },
+        // unless the result carries the inline report head (already a payload field): headline only,
+        // and the fence leaves result.reportHead out (the text above already carries it).
+        (job.result as { reportHead?: unknown } | undefined)?.reportHead
+          ? { structuredSummary: 'headline', textOmit: ['result.reportHead'] }
+          : { structuredSummary: 'full' },
       );
       return qaAnnotate(ok, clampNotes);
     },

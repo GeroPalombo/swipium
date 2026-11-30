@@ -12,6 +12,7 @@ import { isAbsolute, relative, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { qaOk, qaError, invalidArgumentError, isInvalidArgumentError, unknownSessionError } from '../lib/result.js';
+import { jobPollCall } from './jobs.js';
 import { requireConsent, consumeConsent } from '../consent/consent.js';
 import { listAvds, resolveApk, apkPackageId, adbDevices, emulatorBootArgs } from '../lib/android.js';
 import { resolveArtifact } from '../artifacts/resolve.js';
@@ -543,7 +544,7 @@ function startJob(sessions: SessionStore, session: Session, driver: DirectDriver
   );
   return qaOk(
     { jobId: job.jobId, status: 'running', kind: job.kind },
-    `Started ${job.kind} as job ${job.jobId}. Poll with qa_job_status { sessionId:"${session.id}", jobId:"${job.jobId}" }.`,
+    `Started ${job.kind} as job ${job.jobId}. Poll with ${jobPollCall(session.id, job.jobId)}.`,
   );
 }
 
