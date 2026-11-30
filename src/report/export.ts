@@ -1043,10 +1043,17 @@ function junitTestcase(lines: string[], name: string, classname: string, timeSec
  *  repeat gets the hint (a screen) appended, then an index. */
 function uniqueCaseNames(): (base: string, hint?: string) => string {
   const used = new Set<string>();
+  // Next index to try per base: every lower one is taken already (used only grows), so the scan
+  // resumes there instead of from 2 (N cases sharing one name were O(N^2)).
+  const nextIndex = new Map<string, number>();
   return (base, hint) => {
     let name = base;
     if (used.has(name) && hint) name = `${base} [${hint}]`;
-    for (let k = 2; used.has(name); k++) name = `${base} #${k}`;
+    if (used.has(name)) {
+      let k = nextIndex.get(base) ?? 2;
+      for (name = `${base} #${k}`; used.has(name); name = `${base} #${++k}`);
+      nextIndex.set(base, k + 1);
+    }
     used.add(name);
     return name;
   };
@@ -1339,11 +1346,19 @@ export function toSarif(r: ReportData, policy?: PolicyDecision, options: SarifOp
   return JSON.stringify(sarif, null, 2);
 }
 
+/** `s.slice(0, n)` that never ends on the high half of a surrogate pair (an emoji cut in two
+ *  becomes U+FFFD once written as UTF-8). */
+export function sliceChars(s: string, n: number): string {
+  const end = Math.max(0, n);
+  const code = s.charCodeAt(end - 1);
+  return s.slice(0, code >= 0xd800 && code <= 0xdbff ? end - 1 : end);
+}
+
 /** Longest free-text cell in the job summary; one giant log dump must not eat the 1 MiB budget. */
 const SUMMARY_CELL_MAX = 2000;
 
 function summaryCell(s: string): string {
-  const clipped = s.length > SUMMARY_CELL_MAX ? `${s.slice(0, SUMMARY_CELL_MAX - 1)}…` : s;
+  const clipped = s.length > SUMMARY_CELL_MAX ? `${sliceChars(s, SUMMARY_CELL_MAX - 1)}…` : s;
   return tableCell(mdText(clipped)).replace(/\r?\n/g, '<br>');
 }
 
@@ -1468,11 +1483,13 @@ export function toGithubSummary(r: ReportData, policy?: PolicyDecision): string 
   return capSummary(L);
 }
 
-/** Join lines, dropping trailing ones (whole lines, never mid-table-row) past the byte cap. */
+/** Join lines, dropping trailing ones (whole lines, never mid-table-row) past the byte cap. The
+ *  closing pointer to the HTML report is kept after the truncation note. */
 function capSummary(lines: string[]): string {
   const full = lines.join('\n');
   if (Buffer.byteLength(full, 'utf8') <= GITHUB_SUMMARY_MAX_BYTES) return full;
-  const note = `\n\n> ⚠️ Summary truncated at ${Math.round(GITHUB_SUMMARY_MAX_BYTES / 1024)} KB (GitHub's step-summary limit is 1 MiB). See the JUnit/SARIF/Markdown exports for the full report.`;
+  const pointer = lines[lines.length - 1] === GITHUB_SUMMARY_FULL_REPORT ? `\n\n${GITHUB_SUMMARY_FULL_REPORT}` : '';
+  const note = `\n\n> ⚠️ Summary truncated at ${Math.round(GITHUB_SUMMARY_MAX_BYTES / 1024)} KB (GitHub's step-summary limit is 1 MiB). See the JUnit/SARIF/Markdown exports for the full report.${pointer}`;
   const budget = GITHUB_SUMMARY_MAX_BYTES - Buffer.byteLength(note, 'utf8');
   const kept: string[] = [];
   let used = 0;

@@ -146,8 +146,13 @@ export function registerNote(server: McpServer, sessions: SessionStore): void {
       // One 'note' step per recorded note. It covers the steps since the previous note.
       const before = session.steps ?? [];
       const lastStepBefore = before.at(-1);
-      const prevNote = [...before].reverse().find((st) => st.source === 'note');
-      const firstAfterPrev = prevNote ? before.find((st) => st.i > prevNote.i) : before[0];
+      // The previous note's step can be gone (the step cap drops passing steps first), so its end is
+      // also read from the notes, which are not capped. Without it the range would start at the
+      // oldest surviving step and swallow earlier outcomes' failures.
+      const prevNoteStep = [...before].reverse().find((st) => st.source === 'note')?.i ?? -1;
+      const prevNoteEnd = session.notes.reduce((m, n) => (n.source === 'qa_note' && n.stepRange ? Math.max(m, n.stepRange[1]) : m), -1);
+      const prevEnd = Math.max(prevNoteStep, prevNoteEnd);
+      const firstAfterPrev = before.find((st) => st.i > prevEnd);
       const step = sessions.addStep(session, {
         source: 'note',
         action: 'note',

@@ -4,7 +4,7 @@
 // Also builds the agent summary (summary.md / the report head): a <= 2 KB, failure-first text.
 
 import { FAILURES } from '../oracle/failures.js';
-import { isNotTested, latestAttempts, type ReportFinding, type ReportNote, type ReportStep } from './export.js';
+import { isNotTested, latestAttempts, sliceChars, type ReportFinding, type ReportNote, type ReportStep } from './export.js';
 import { pickNotTestedLog, type LogPickInput } from './logTail.js';
 
 export type ReleaseRisk = 'ship' | 'caution' | 'block';
@@ -141,7 +141,7 @@ const IMAGE_RE = /\.(png|jpe?g|webp)$/i;
 
 function clip(s: string, n: number): string {
   const one = s.replace(/\s+/g, ' ').trim();
-  return one.length > n ? `${one.slice(0, Math.max(0, n - 3))}...` : one;
+  return one.length > n ? `${sliceChars(one, n - 3)}...` : one;
 }
 
 function failureCodeOf(n: ReportNote & { failureCode?: string }, step?: ReportStep): string {
