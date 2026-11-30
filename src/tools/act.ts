@@ -657,8 +657,9 @@ export function registerAct(server: McpServer, sessions: SessionStore): void {
                     exists = await d.existsBySelector(native.using, native.value);
                   } catch (e) {
                     // WDA could not answer (down, timed out, rejected the selector): never a verdict.
+                    // Unclassified errors and cancellation keep the generic handler-error path.
                     const failureCode = classifyFlowDriverError(e);
-                    if (failureCode === 'CANCELLED') throw e;
+                    if (failureCode === 'CANCELLED' || failureCode === 'UNKNOWN') throw e;
                     return qaError({
                       what: `wait could not check ${native.using}=${native.value}: ${e instanceof Error ? e.message : String(e)}`,
                       changedState: false,
