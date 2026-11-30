@@ -854,14 +854,23 @@ function installResponseModeWrapper(
       // Protocol 2026-07-28: a retry answering our consent InputRequiredResult echoes requestState.
       const state =
         routing.era === 'modern' && typeof callCtx?.mcpReq?.requestState === 'function' ? callCtx.mcpReq.requestState() : undefined;
+      // A consent asked from inside the call's work (consent.ts requestInlineConsent, e.g. the
+      // Android dumper's jar push) reaches the human through this call: 2025 era only (2026-07-28
+      // has no server-to-client request to await mid-call, so such consents fall back there).
+      const inlineElicitation =
+        routing.era !== 'modern' && routing.provider
+          ? { provider: routing.provider, signal: callSignal, relatedRequestId: callCtx?.mcpReq?.id }
+          : undefined;
       const run = async (callArgs: unknown[]) => {
         const { value, resolved } = await runWithSignal(callSignal, () =>
           runWithProgressSink(progressSink, () =>
             withRootResolutionRecording(async () =>
               // The scope follows the args actually run: an approved re-invocation may carry the
               // session its envelope created (consentReinvokeArgs).
-              runWithConsentScope((callArgs[0] as { sessionId?: string } | undefined)?.sessionId, () =>
-                runWithResponseMode(mode, () => handler(...callArgs)),
+              runWithConsentScope(
+                (callArgs[0] as { sessionId?: string } | undefined)?.sessionId,
+                () => runWithResponseMode(mode, () => handler(...callArgs)),
+                inlineElicitation,
               ),
             ),
           ),
