@@ -59,6 +59,33 @@ describe('didYouMean', () => {
     expect(parseCommand(['sutie'])).toEqual({ kind: 'unknown', cmd: 'sutie', suggestion: 'suite' });
     expect(parseCommand(['plan'])).toEqual({ kind: 'unknown', cmd: 'plan' });
   });
+
+  it('suggests over every command word, including doctor, serve, help and version, and unique prefixes', () => {
+    expect(parseCommand(['doctr'])).toMatchObject({ kind: 'unknown', suggestion: 'doctor' });
+    expect(parseCommand(['serv'])).toMatchObject({ kind: 'unknown', suggestion: 'serve' });
+    expect(parseCommand(['hepl'])).toMatchObject({ kind: 'unknown', suggestion: 'help' });
+    expect(parseCommand(['versoin'])).toMatchObject({ kind: 'unknown', suggestion: 'version' });
+    expect(parseCommand(['rep'])).toMatchObject({ kind: 'unknown', suggestion: 'report' });
+    expect(parseCommand(['ver'])).toEqual({ kind: 'unknown', cmd: 'ver' }); // verify or version: ambiguous
+  });
+
+  it('doctor is a subcommand (an alias of verify), so it is never unknown', () => {
+    expect(SUBCOMMANDS).toContain('doctor');
+    expect(parseCommand(['doctor'])).toEqual({ kind: 'sub', cmd: 'verify', rest: [] });
+    expect(USAGE).toContain('alias: swipium doctor');
+  });
+});
+
+describe('swipium scan errors', () => {
+  it('a missing path is prefixed with swipium scan: and exits 2', async () => {
+    const { runScan } = await import('../src/cli/scan.js');
+    let code: number | undefined;
+    const r = await run(async () => {
+      code = await runScan(['/definitely/not/a/real/dir']);
+    });
+    expect(code).toBe(2);
+    expect(r.err).toMatch(/^swipium scan: path not found: /);
+  });
 });
 
 describe('swipium --help text', () => {
@@ -68,6 +95,22 @@ describe('swipium --help text', () => {
     expect(USAGE).toMatch(/suite[\s\S]*--force/);
     expect(USAGE).toContain('--max-age');
     expect(USAGE).toContain('Run `swipium <command> --help` for details.');
+  });
+
+  it('puts init flows right after the other init lines', () => {
+    const lines = USAGE.split('\n');
+    const initIdx = lines.findIndex((l) => l.startsWith('  swipium init <client>'));
+    const flowsIdx = lines.findIndex((l) => l.startsWith('  swipium init flows'));
+    const nextCmd = lines.findIndex((l, i) => i > initIdx && /^ {2}swipium (?!init)/.test(l));
+    expect(flowsIdx).toBeGreaterThan(initIdx);
+    expect(flowsIdx).toBeLessThan(nextCmd);
+  });
+
+  it('suite --help says what lint, compile and init do', async () => {
+    const r = await run(() => runSuite(['--help']));
+    expect(r.out).toMatch(/lint +audit/);
+    expect(r.out).toMatch(/compile +turn a generated suite/);
+    expect(r.out).toMatch(/init +print how to generate a suite/);
   });
 });
 

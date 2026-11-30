@@ -165,12 +165,19 @@ describe('swipium init claude|codex', () => {
       ['codex', '--trust-local'],
     ]) {
       const out = captureStdout();
+      const err: string[] = [];
+      vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+        err.push(String(chunk));
+        return true;
+      });
       const prev = process.exitCode;
       await runInit(argv);
       const code = process.exitCode;
       process.exitCode = prev;
       expect(code, argv.join(' ')).toBe(2);
       expect(out.join('')).not.toContain('claude mcp add');
+      expect(out.join(''), argv.join(' ')).toBe('');
+      expect(err.join(''), argv.join(' ')).toMatch(/^swipium init: .*--trust-local/);
     }
   });
 

@@ -106,6 +106,32 @@ describe('swipium report', () => {
     expect(await runReport(['--format', 'junit', '--root'], capture())).toBe(2);
   });
 
+  it('errors carry the swipium report: prefix', async () => {
+    const fmt = capture();
+    expect(await runReport(['--format', 'pdf', '--root', root], fmt)).toBe(2);
+    expect(fmt.err).toMatch(/^swipium report: Unknown --format "pdf"/);
+    const empty = mkdtempSync(join(tmpdir(), 'swipium-report-cli-empty-'));
+    try {
+      const none = capture();
+      expect(await runReport(['--root', empty, '--format', 'junit'], none)).toBe(2);
+      expect(none.err).toMatch(/^swipium report: No Swipium session with a report/);
+    } finally {
+      rmSync(empty, { recursive: true, force: true });
+    }
+  });
+
+  it('--latest with --session or --report is a usage error (exit 2)', async () => {
+    for (const extra of [
+      ['--session', 'x'],
+      ['--report', 'r.json'],
+    ]) {
+      const io = capture();
+      expect(await runReport(['--format', 'junit', '--root', root, '--latest', ...extra], io), extra[0]).toBe(2);
+      expect(io.err).toMatch(new RegExp(`^swipium report: --latest cannot be combined with ${extra[0]}`));
+      expect(io.out).toBe('');
+    }
+  });
+
   it('finds only this project’s sessions', () => {
     const other = mkdtempSync(join(tmpdir(), 'swipium-report-cli-other-'));
     try {

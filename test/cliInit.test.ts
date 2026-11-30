@@ -54,10 +54,15 @@ describe('cli init cwd handling', () => {
     expect(resolveTargetCwd(['codex', '--cwd', '/abs/dir'])).toBe(resolve('/abs/dir'));
   });
 
-  it('refuses `init codex --apply` when the resolved cwd does not exist (nothing written)', async () => {
+  it('refuses `init codex --apply` when the resolved cwd does not exist (nothing written, stderr)', async () => {
     const out: string[] = [];
+    const err: string[] = [];
     vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
       out.push(String(chunk));
+      return true;
+    });
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      err.push(String(chunk));
       return true;
     });
 
@@ -67,9 +72,10 @@ describe('cli init cwd handling', () => {
     process.exitCode = prevExitCode;
 
     expect(exitCode).toBe(2);
-    const text = out.join('');
-    expect(text).toContain('Refusing to apply');
+    const text = err.join('');
+    expect(text).toMatch(/^swipium init: refusing to apply/);
     expect(text).toContain(resolve('/definitely/not/a/real/dir'));
+    expect(out.join('')).toBe('');
     expect(text).not.toContain('Appended to');
   });
 });
@@ -239,14 +245,19 @@ describe('cli init portability + new clients', () => {
     mkdirSync(join(dir, '.cursor'));
     const original = '{\n  // my servers\n  "mcpServers": {}\n}\n';
     writeFileSync(join(dir, '.cursor', 'mcp.json'), original);
-    const out = capture();
+    capture();
+    const err: string[] = [];
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      err.push(String(chunk));
+      return true;
+    });
     const prev = process.exitCode;
     await runInit(['cursor', '--apply', '--cwd', dir]);
     const code = process.exitCode;
     process.exitCode = prev;
     expect(code).toBe(2);
     expect(readFileSync(join(dir, '.cursor', 'mcp.json'), 'utf8')).toBe(original);
-    expect(out.join('')).toContain('Refusing to modify');
+    expect(err.join('')).toMatch(/^swipium init: refusing to modify/);
   });
 
   it('unknown clients print the reason and usage (including cursor/vscode) to stderr and exit 2', async () => {
@@ -257,13 +268,13 @@ describe('cli init portability + new clients', () => {
       return true;
     });
     const prev = process.exitCode;
-    await runInit(['windsurf']);
+    await runInit(['zed']);
     const code = process.exitCode;
     process.exitCode = prev;
     expect(code).toBe(2);
     expect(out.join('')).toBe('');
-    expect(err.join('')).toContain('unknown client "windsurf"');
-    expect(err.join('')).toContain('cursor|vscode');
+    expect(err.join('')).toContain('unknown client "zed"');
+    for (const c of ['cursor', 'vscode', 'claude-desktop', 'windsurf']) expect(err.join('')).toContain(c);
   });
 });
 
