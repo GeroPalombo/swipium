@@ -193,6 +193,13 @@ describe('qa_wait for:"wda_ready"', () => {
     expect(res).toMatchObject({ satisfied: false, timedOut: true, condition: 'wda_ready' });
   });
 
+  it('timeoutMs:0 still checks once and reports a ready WDA as satisfied', async () => {
+    const sessionId = await h.start(new FakeDriver(buttonScreen('A', 1)));
+    fake.wdaReady = true;
+    const res = await sc('qa_wait', { sessionId, for: 'wda_ready', timeoutMs: 0 });
+    expect(res).toMatchObject({ ok: true, satisfied: true, condition: 'wda_ready' });
+  });
+
   it('cancellation stops polling and returns CANCELLED', async () => {
     const sessionId = await h.start(new FakeDriver(buttonScreen('A', 1)));
     const ac = new AbortController();

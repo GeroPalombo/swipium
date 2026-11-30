@@ -249,6 +249,14 @@ async function nativeVisible(d: Driver, selector: string): Promise<boolean | nul
   return d.existsBySelector(native.using, native.value);
 }
 
+/** A failed native selector check: BACKEND_UNSUPPORTED only when the backend has no native
+ *  selectors; a WDA outage, a timed-out find or a rejected selector keeps its own code. */
+function nativeVisibleFailure(e: unknown): StepOutcome {
+  const detail = String((e as Error)?.message ?? e);
+  const failureCode = /require backend-native selector support/.test(detail) ? 'BACKEND_UNSUPPORTED' : classifyFlowDriverError(e);
+  return { ok: false, detail, failureCode };
+}
+
 function fallbackVisibleQuery(selector: string): string {
   const native = nativeSelectorFor(selector);
   const id = selector.match(/^id\s*=\s*(.+)$/i)?.[1];
@@ -318,7 +326,9 @@ async function resourceIdVisibility(
     };
   }
   const node = narrowed[0];
-  return { visible: node.enabled !== false && node.bounds[2] > node.bounds[0] && node.bounds[3] > node.bounds[1] };
+  // Visibility is about being on screen, not interactable: a disabled button is still visible
+  // (text queries ignore `enabled` too).
+  return { visible: node.bounds[2] > node.bounds[0] && node.bounds[3] > node.bounds[1] };
 }
 
 interface StepOutcome {
@@ -758,7 +768,7 @@ export async function runFlow(
             native = await nativeVisible(d, query);
           } catch (e) {
             if (isAbortError(e)) throw e;
-            return { ok: false, detail: String((e as Error).message ?? e), failureCode: 'BACKEND_UNSUPPORTED' };
+            return nativeVisibleFailure(e);
           }
           if (native === true) return { ok: true };
           if (native === null) {
@@ -787,7 +797,7 @@ export async function runFlow(
               : { ok: false, detail: `"${shown(query)}" unexpectedly visible`, failureCode: 'ASSERTION_FAILED' };
         } catch (e) {
           if (isAbortError(e)) throw e;
-          return { ok: false, detail: String((e as Error).message ?? e), failureCode: 'BACKEND_UNSUPPORTED' };
+          return nativeVisibleFailure(e);
         }
         const id = resourceIdSelector(query);
         if (id) {
@@ -910,7 +920,7 @@ export async function runFlow(
             }
           } catch (e) {
             if (isAbortError(e)) throw e;
-            return { ok: false, detail: String((e as Error).message ?? e), failureCode: 'BACKEND_UNSUPPORTED' };
+            return nativeVisibleFailure(e);
           }
           const id = resourceIdSelector(query);
           if (id) {
@@ -977,7 +987,7 @@ export async function runFlow(
           } catch (e) {
             sessions.addMilestoneDuration(session, 'wait_ms', Date.now() - waitStarted);
             if (isAbortError(e)) throw e;
-            return { ok: false, detail: String((e as Error).message ?? e), failureCode: 'BACKEND_UNSUPPORTED' };
+            return nativeVisibleFailure(e);
           }
           const id = resourceIdSelector(query);
           if (id) {

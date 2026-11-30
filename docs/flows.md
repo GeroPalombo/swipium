@@ -53,8 +53,8 @@ Each step is either a bare word (`prepareTarget`, `restartApp`, `waitForIdle`, `
 
 - Plain text matches an element's text, content description, or id (case-insensitive substring; curly and straight quotes and apostrophes count as equal, so `Don't allow` matches `Don’t allow`). `assertVisible` and `waitForVisible` text matches work the same way.
 - In `assertVisible`, `assertNotVisible`, `waitForVisible`, and `scrollTo`, plain text matches an Android resource id without its package prefix, so in `com.acme.checkout` the query `Checkout` no longer matches every element. A full `com.acme.checkout:id/pay` query still matches the whole id.
-- `id=<resource-id>` matches an Android resource id.
-- `accessibility id=…`, `name=…`, `predicate string=…`, and `class chain=…` are native WDA selectors on iOS.
+- `id=<resource-id>` matches an Android resource id. Visibility checks count a disabled element as visible, the same as text matches (before 2.4.1 a disabled element matched by id read as not visible).
+- `accessibility id=…`, `name=…`, `predicate string=…`, and `class chain=…` are native WDA selectors on iOS. Only WDA's "no such element" answer counts as not there: a WDA that is down or a find that times out fails the step with `WDA_UNREACHABLE`, and a selector WDA rejects (such as a malformed predicate) with `INVALID_SELECTOR`, so `assertNotVisible` no longer passes when WDA could not answer.
 
 Prefer durable ids (`testID`, `accessibilityIdentifier`, resource ids) over visible text; `qa_flow_check` warns about platform-specific or brittle locators.
 
