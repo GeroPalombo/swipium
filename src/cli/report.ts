@@ -37,7 +37,8 @@ Options:
                      --report outside a session folder, screenshots show "evidence not available"
   --root <dir>       project root the session ran against (default: current directory)
   --session <id>     use this session id
-  --latest           use the most recent session for the project that has a report (default)
+  --latest           use the most recent session for the project that has a report (default;
+                     combining it with --session or --report is a usage error)
   --report <file>    render this report JSON file directly (skips session lookup)
   --out <file>       write to a file instead of stdout (parent dirs are created)
   --max-age <min>    refuse (exit 2) a report older than this many minutes, so CI never publishes a
@@ -69,12 +70,14 @@ interface ParsedArgs {
   out?: string;
   maxAge?: string;
   failOnGate: boolean;
+  /** --latest was passed explicitly (it conflicts with --session and --report). */
+  latest: boolean;
   help: boolean;
   error?: string;
 }
 
 function parseArgs(args: string[]): ParsedArgs {
-  const out: ParsedArgs = { failOnGate: false, help: false };
+  const out: ParsedArgs = { failOnGate: false, latest: false, help: false };
   const valueFlags: Record<string, keyof ParsedArgs> = {
     '--format': 'format',
     '--root': 'root',
@@ -92,13 +95,15 @@ function parseArgs(args: string[]): ParsedArgs {
       return { ...out, error: `${flag} takes no value (got "${a}"); omit the flag to turn it off` };
     if (flag === '-h' || flag === '--help') out.help = true;
     else if (flag === '--fail-on-gate') out.failOnGate = true;
-    else if (flag === '--latest') out.session = undefined;
+    else if (flag === '--latest') out.latest = true;
     else if (flag in valueFlags) {
       const value = eq > 0 && a.startsWith('--') ? a.slice(eq + 1) : args[++i];
       if (value === undefined || value.startsWith('--')) return { ...out, error: `${flag} needs a value` };
       (out as unknown as Record<string, unknown>)[valueFlags[flag]] = value;
     } else return { ...out, error: `Unknown argument: ${a}` };
   }
+  if (out.latest && (out.session !== undefined || out.report !== undefined))
+    return { ...out, error: `--latest cannot be combined with ${out.session !== undefined ? '--session' : '--report'} (pick one source)` };
   return out;
 }
 
@@ -147,23 +152,25 @@ export async function renderReport(
 }
 
 export async function runReport(args: string[], io: ReportCliIo = defaultIo): Promise<number> {
+  /** Errors (exit 2) carry the command name, like every other subcommand's. */
+  const fail = (msg: string): void => io.stderr(`swipium report: ${msg}`);
   const parsed = parseArgs(args);
   if (parsed.help) {
     io.stdout(REPORT_USAGE);
     return 0;
   }
   if (parsed.error) {
-    io.stderr(`${parsed.error}\n\n${REPORT_USAGE}`);
+    fail(`${parsed.error}\n\n${REPORT_USAGE}`);
     return 2;
   }
   if (!parsed.format || !(REPORT_FORMATS as readonly string[]).includes(parsed.format)) {
-    io.stderr(`${parsed.format ? `Unknown --format "${parsed.format}"` : '--format is required'}\n\n${REPORT_USAGE}`);
+    fail(`${parsed.format ? `Unknown --format "${parsed.format}"` : '--format is required'}\n\n${REPORT_USAGE}`);
     return 2;
   }
   const format = parsed.format as CliReportFormat;
   const maxAgeMin = parsed.maxAge === undefined ? undefined : Number(parsed.maxAge);
   if (maxAgeMin !== undefined && !(Number.isFinite(maxAgeMin) && maxAgeMin > 0)) {
-    io.stderr(`--max-age needs a positive number of minutes (got "${parsed.maxAge}")\n\n${REPORT_USAGE}`);
+    fail(`--max-age needs a positive number of minutes (got "${parsed.maxAge}")\n\n${REPORT_USAGE}`);
     return 2;
   }
   const cwd = process.cwd();
@@ -173,7 +180,7 @@ export async function runReport(args: string[], io: ReportCliIo = defaultIo): Pr
   if (parsed.report) {
     reportPath = isAbsolute(parsed.report) ? parsed.report : join(cwd, parsed.report);
     if (!existsSync(reportPath)) {
-      io.stderr(`Report file not found: ${reportPath}\n`);
+      fail(`Report file not found: ${reportPath}\n`);
       return 2;
     }
   } else {
@@ -190,8 +197,8 @@ export async function runReport(args: string[], io: ReportCliIo = defaultIo): Pr
       // Gating on an older run's report would pass CI on a run that never reported. --max-age is
       // the explicit opt-in: an older report that is still fresh enough is accepted (checked below).
       if (parsed.failOnGate && maxAgeMin === undefined) {
-        io.stderr(
-          `❌ ${newer}, so the latest run has no report and the release gate cannot judge it. ` +
+        fail(
+          `${newer}, so the latest run has no report and the release gate cannot judge it. ` +
             `Refusing to gate on the older session ${pick!.id}. Make sure the agent step calls qa_report, ` +
             'or pass --session <id> to gate a specific session (or --max-age <min> to accept a recent older report).\n',
         );
@@ -200,7 +207,7 @@ export async function runReport(args: string[], io: ReportCliIo = defaultIo): Pr
       io.stderr(`Warning: ${newer}; rendering the older session ${pick!.id}.\n`);
     }
     if (!pick) {
-      io.stderr(
+      fail(
         parsed.session
           ? `No persisted Swipium session "${parsed.session}" for project ${root}.\n`
           : `No Swipium session with a report found for project ${root} (looked in ${join(homedir(), '.swipium')}).\n` +
@@ -209,7 +216,7 @@ export async function runReport(args: string[], io: ReportCliIo = defaultIo): Pr
       return 2;
     }
     if (!pick.reportPath) {
-      io.stderr(`Session ${pick.id} has no persisted report yet. Call qa_report for it first.\n`);
+      fail(`Session ${pick.id} has no persisted report yet. Call qa_report for it first.\n`);
       return 2;
     }
     reportPath = pick.reportPath;
@@ -218,7 +225,7 @@ export async function runReport(args: string[], io: ReportCliIo = defaultIo): Pr
   // Freshness. Every run prints when its report was saved; --max-age refuses a stale one.
   const savedAt = reportSavedAt(reportPath);
   if (maxAgeMin !== undefined && (savedAt === undefined || Date.now() - savedAt > maxAgeMin * 60_000)) {
-    io.stderr(
+    fail(
       `Report ${reportPath} is older than --max-age ${maxAgeMin} min (saved ${savedAt ? new Date(savedAt).toISOString() : 'at an unknown time'}). ` +
         'The agent step probably produced no report this run; make sure it calls qa_report.\n',
     );
@@ -228,8 +235,8 @@ export async function runReport(args: string[], io: ReportCliIo = defaultIo): Pr
   // An invalid policy is a usage error (exit 2), never a crash read as "gate blocks" (exit 1).
   const policyProblem = policyFileProblem(root);
   if (policyProblem) {
-    io.stderr(
-      `❌ INVALID_ARGUMENT: ${join(root, '.swipium', 'policy.json')} ${policyProblem}. Fix it (see docs/ci-reports.md "Release-gate policy") or remove it.\n`,
+    fail(
+      `INVALID_ARGUMENT: ${join(root, '.swipium', 'policy.json')} ${policyProblem}. Fix it (see docs/ci-reports.md "Release-gate policy") or remove it.\n`,
     );
     return 2;
   }
@@ -245,11 +252,11 @@ export async function runReport(args: string[], io: ReportCliIo = defaultIo): Pr
   try {
     data = loadReport(reportPath);
   } catch (e) {
-    io.stderr(`Could not read report ${reportPath}: ${String((e as Error).message ?? e)}\n`);
+    fail(`Could not read report ${reportPath}: ${String((e as Error).message ?? e)}\n`);
     return 2;
   }
   if (!data || typeof data !== 'object' || !Array.isArray(data.findings) || !Array.isArray(data.testOutcomes)) {
-    io.stderr(`${reportPath} is not a Swipium report JSON (missing findings/testOutcomes).\n`);
+    fail(`${reportPath} is not a Swipium report JSON (missing findings/testOutcomes).\n`);
     return 2;
   }
 
@@ -257,7 +264,7 @@ export async function runReport(args: string[], io: ReportCliIo = defaultIo): Pr
   try {
     rendered = await renderReport(data, format, root, { sessionDir: sessionDirForReport(reportPath) });
   } catch (e) {
-    io.stderr(`Could not render ${format} from ${reportPath}: ${String((e as Error).message ?? e)}\n`);
+    fail(`Could not render ${format} from ${reportPath}: ${String((e as Error).message ?? e)}\n`);
     return 2;
   }
   const { body, block, reason } = rendered;
@@ -268,7 +275,7 @@ export async function runReport(args: string[], io: ReportCliIo = defaultIo): Pr
       mkdirSync(dirname(outPath), { recursive: true });
       writeFileSync(outPath, body.endsWith('\n') ? body : `${body}\n`);
     } catch (e) {
-      io.stderr(`Could not write ${outPath}: ${String((e as Error).message ?? e)}\n`);
+      fail(`Could not write ${outPath}: ${String((e as Error).message ?? e)}\n`);
       return 2;
     }
     io.stderr(`Wrote ${format} for session ${data.sessionId} > ${outPath}\n`);

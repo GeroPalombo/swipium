@@ -13,6 +13,11 @@ export const GC_USAGE = `Usage: swipium gc [--dry-run] [--days N] [--keep N]
   per project regardless of age while that project's root still exists (sessions of deleted roots,
   e.g. temp dirs, age out by --days alone); prune ~/.swipium/projects.json entries whose root no longer exists.
   --dry-run   report what would be reclaimed, delete nothing
+  --days N    age limit in days (digits only)
+  --keep N    newest session dirs kept per existing project (digits only)
+  -h, --help  show this help
+Exit status: 0 done, 1 some entries could not be processed or ~/.swipium/projects.json is not a
+valid registry (left unchanged; fix or delete it), 2 usage error.
 `;
 
 export interface GcArgs {
@@ -85,6 +90,7 @@ export async function runGc(argv: string[], out: (s: string) => void = (s) => vo
       (r.skipped ? `  prune skipped: ${r.skipped}\n` : '') +
       (r.errors ? `  ${r.errors} entr${r.errors === 1 ? 'y' : 'ies'} could not be processed (see logs)\n` : ''),
   );
-  // Non-zero when gc could not do all of its job, so scripts and CI notice.
-  return r.errors ? 1 : 0;
+  // Non-zero when gc could not do all of its job (including a corrupt projects.json it was told
+  // to fix or delete), so scripts and CI notice.
+  return r.errors || projects.corrupt ? 1 : 0;
 }

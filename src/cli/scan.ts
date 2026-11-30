@@ -109,7 +109,7 @@ export async function runScan(args: string[]): Promise<number> {
   const rootArg = args.find((arg) => arg.trim() && !arg.startsWith('-'));
   const root = resolve(rootArg?.trim() || process.cwd());
   if (!existsSync(root)) {
-    process.stderr.write(`Path not found: ${root}\n`);
+    process.stderr.write(`swipium scan: path not found: ${root}\n`);
     return 2;
   }
 

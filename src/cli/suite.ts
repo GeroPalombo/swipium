@@ -46,9 +46,14 @@ function compileToFlows(root: string, suiteRel?: string, force = false): { ok: b
 
 const SUITE_USAGE =
   'Usage: swipium suite <lint|compile|init> [--suite suites/smoke.yaml] [--force] [--strict] [projectRoot]\n' +
+  '  lint      audit the generated page objects in .swipium/pages for brittle locators\n' +
+  '            (--strict: warnings fail too)\n' +
+  '  compile   turn a generated suite (default suites/smoke.yaml) into runnable Flow V2 files under\n' +
+  '            .swipium/flows; keeps a hand-edited <slug>.yaml (writes <slug>.yaml.new) unless --force\n' +
+  '  init      print how to generate a suite from a recorded run (writes nothing)\n' +
+  '  projectRoot defaults to the current directory.\n' +
   '  lint exit codes: 0 no errors (warnings allowed unless --strict), 1 errors (or warnings with --strict), 2 no suite\n' +
-  '  compile exit codes: 0 all compiled, 2 nothing compiled or a test failed to compile\n' +
-  '  compile keeps hand-edited .swipium/flows/<slug>.yaml (writes <slug>.yaml.new); --force overwrites\n';
+  '  compile exit codes: 0 all compiled, 2 nothing compiled or a test failed to compile\n';
 
 /** Flags each subcommand accepts; anything else is a usage error (a typo'd --strict must not pass CI). */
 const SUITE_FLAGS: Record<string, string[]> = { lint: ['--strict'], compile: ['--suite', '--force'], init: [] };

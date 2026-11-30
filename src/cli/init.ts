@@ -4,17 +4,19 @@
 // DELEGATING to the client's own CLI where that is the documented path (claude/gemini
 // `mcp add`), writing Codex's ~/.codex/config.toml (so the block carries cwd, timeouts and env_vars, which
 // `codex mcp add` cannot set), or merging a project file for Cursor (.cursor/mcp.json) and
-// VS Code (.vscode/mcp.json). After a successful apply it runs `verify` (the server starts +
+// VS Code (.vscode/mcp.json), or merging the user-wide config of a GUI app (Claude Desktop's
+// claude_desktop_config.json, Windsurf's ~/.codeium/windsurf/mcp_config.json). After a successful apply it runs `verify` (the server starts +
 // tools inject). `claude` and `codex` also install the swipium-qa agent skill (src/skills/content.ts)
 // unless --no-skill; `claude --trust-local` pre-approves the consent actions that run no repo code.
 //
 // Portability: anything that lands in a TEAM-SHARED project file (`claude --scope project`,
 // gemini project scope, .cursor/.vscode) uses `npx -y swipium`, never this machine's absolute
 // node/script paths. Absolute paths are used only for machine-local registrations
-// (claude local/user, gemini user, codex), and even then not when this process runs from the
-// npx cache (that path is ephemeral).
+// (claude local/user, gemini user, codex, claude-desktop, windsurf), and even then not when this
+// process runs from the npx cache (that path is ephemeral).
 //
-// NOTE: this is the CLI path, not the MCP server, so writing to stdout is fine here.
+// NOTE: this is the CLI path, not the MCP server, so writing to stdout is fine here. Refusals and
+// usage errors go to stderr with a `swipium init:` prefix.
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, appendFileSync, mkdirSync, writeFileSync, statSync, realpathSync } from 'node:fs';
@@ -28,6 +30,7 @@ import { codexEnvVarsLine } from '../lib/codexEnv.js';
 import { codexCoreTools } from '../core/capabilityGroups.js';
 import { CONSENT_ACTIONS, CONSENT_ACTION_TIERS, PREAPPROVE_ENV } from '../consent/consent.js';
 import { SKILL_MD, SKILL_NAME } from '../skills/content.js';
+import { SWIPIUM_VERSION } from '../version.js';
 
 const SELF = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'index.js'); // dist/index.js
 
@@ -463,10 +466,52 @@ export function mergeServerJson(existing: string | null, topKey: string, entry: 
   return { status: 'added', json: `${JSON.stringify({ ...doc, [topKey]: servers }, null, 2)}\n` };
 }
 
+/** GUI apps whose user-wide JSON config `init` merges (`mcpServers`). */
+export type DesktopClient = 'claude-desktop' | 'windsurf';
+
+/** Claude Desktop's config file: macOS ~/Library/Application Support/Claude, Windows
+ *  %APPDATA%\Claude. Null on Linux and elsewhere: there is no official Claude Desktop build. */
+export function claudeDesktopConfigPath(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): string | null {
+  if (platform === 'darwin') return join(home, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json');
+  if (platform === 'win32') return join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'Claude', 'claude_desktop_config.json');
+  return null;
+}
+
+/** Windsurf's MCP config (the file Cascade > MCP settings opens), on every platform. */
+export function windsurfConfigPath(home: string = homedir()): string {
+  return join(home, '.codeium', 'windsurf', 'mcp_config.json');
+}
+
+/**
+ * The `mcpServers.swipium` entry for a GUI app. GUI apps don't inherit the shell PATH, so a bare
+ * `node` or `npx` may not resolve: the entry runs this machine's node on the installed
+ * dist/index.js by absolute path. From the npx cache (an ephemeral path) it falls back to
+ * `npx -y swipium@<version>` and says so (npxFallback). These apps send no MCP roots, so
+ * SWIPIUM_PROJECT_ROOT is set when a project root is given (--cwd).
+ */
+export function desktopEntry(
+  node: string,
+  projectRoot?: string,
+  self: string = SELF,
+): { entry: Record<string, unknown>; npxFallback: boolean } {
+  const npxFallback = isEphemeralInstall(self);
+  const c: ServerCommand = npxFallback ? { command: 'npx', args: ['-y', `swipium@${SWIPIUM_VERSION}`] } : { command: node, args: [self] };
+  return {
+    entry: { command: c.command, args: c.args, ...(projectRoot ? { env: { SWIPIUM_PROJECT_ROOT: projectRoot } } : {}) },
+    npxFallback,
+  };
+}
+
 export interface InitArgs {
   client: string;
   apply: boolean;
   scope: string;
+  /** True when --scope was passed (claude-desktop and windsurf refuse an explicit non-user scope). */
+  scopeGiven?: boolean;
   /** Raw --cwd value (undefined = where init was invoked). */
   cwd?: string;
   /** Raw --root value (init flows). */
@@ -505,8 +550,10 @@ export function parseInitArgs(args: string[]): InitArgs {
         return out;
       }
       if (eq < 0) i++;
-      if (flag === '--scope') out.scope = value;
-      else if (flag === '--cwd') out.cwd = value;
+      if (flag === '--scope') {
+        out.scope = value;
+        out.scopeGiven = true;
+      } else if (flag === '--cwd') out.cwd = value;
       else out.root = value;
     } else if (eq < 0 && INIT_BOOL_FLAGS.has(a)) {
       if (a === '--apply') out.apply = true;
@@ -587,17 +634,63 @@ function isDir(p: string): boolean {
 }
 
 /** MCP clients `swipium init <client>` registers with (`init flows` is the separate template scaffold). */
-const INIT_CLIENTS: readonly string[] = ['claude', 'gemini', 'codex', 'cursor', 'vscode'];
+const INIT_CLIENTS: readonly string[] = ['claude', 'gemini', 'codex', 'cursor', 'vscode', 'claude-desktop', 'windsurf'];
 
 const CWD_NOTE = '(cwd should be your mobile app repo: run init from it, or pass --cwd <dir>)';
 
-export const INIT_USAGE =
-  'Usage: swipium init <claude|codex|gemini|cursor|vscode> [--apply] [--scope local|user|project] [--cwd <dir>]\n' +
-  '       swipium init claude [--trust-local] [--no-skill]   (claude/codex install the swipium-qa skill unless --no-skill)\n' +
-  '       swipium init flows [--root <dir>] [--force]\n' +
-  'Without --apply, prints the exact registration and changes nothing.\n';
+export const INIT_USAGE = `Usage: swipium init <client> [--apply] [--scope local|user|project] [--cwd <dir>] [--no-skill] [--trust-local]
+       swipium init flows [--root <dir>] [--force]
+Without --apply, prints the exact registration and changes nothing. With --apply, writes it and
+runs swipium verify.
 
-/** Preview/apply a project-file registration (Cursor/VS Code). Returns false when refused. */
+Clients and where --apply writes:
+  claude          claude mcp add: local and user scope ~/.claude.json, project scope .mcp.json;
+                  installs the swipium-qa skill (user: ~/.claude/skills, else <cwd>/.claude/skills)
+  codex           appends [mcp_servers.swipium] to ~/.codex/config.toml ($CODEX_HOME); installs the
+                  skill to <cwd>/.agents/skills
+  gemini          gemini mcp add: project scope (default) .gemini/settings.json, user scope
+                  ~/.gemini/settings.json
+  cursor          merges .cursor/mcp.json in <cwd>
+  vscode          merges .vscode/mcp.json in <cwd>
+  claude-desktop  merges claude_desktop_config.json (macOS ~/Library/Application Support/Claude,
+                  Windows %APPDATA%\\Claude; there is no Linux app). User scope only
+  windsurf        merges ~/.codeium/windsurf/mcp_config.json. User scope only
+  flows           not a client: scaffolds Flow V2 templates under <root>/.swipium/flows
+
+Options:
+  --apply          perform the registration (default: preview only)
+  --scope <s>      local (default): private to you, in this project; user: you, every project;
+                   project: a file in the repository, shared with your team (portable npx command).
+                   claude takes all three, gemini project or user, cursor and vscode always write
+                   the project file, claude-desktop and windsurf are user-wide only
+  --cwd <dir>      the mobile app repository (default: the current directory); claude-desktop and
+                   windsurf set SWIPIUM_PROJECT_ROOT to it only when given
+  --no-skill       do not install the swipium-qa skill (claude, codex)
+  --trust-local    claude, local or user scope: pre-approve the consent actions that run no code
+  -h, --help       show this help
+
+Exit status: 0 done (or previewed), 1 the apply failed, 2 usage error or a config file init
+refuses to edit.
+`;
+
+/** A refusal or usage error: stderr, `swipium init:` prefix, exit status 2. */
+function refuse(message: string): void {
+  process.stderr.write(`swipium init: ${message}${message.endsWith('\n') ? '' : '\n'}`);
+  process.exitCode = 2;
+}
+
+/** The current `swipium` entry under `topKey` in a JSON config, or undefined when unreadable/absent. */
+function existingJsonEntry(text: string | null, topKey: string): unknown {
+  try {
+    const doc = JSON.parse(text ?? '') as Record<string, Record<string, unknown> | undefined>;
+    return doc?.[topKey]?.swipium;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Preview/apply a JSON-file registration (Cursor/VS Code project files, the Gemini fallback,
+ *  the GUI apps' user configs). Returns false when refused. */
 function projectFileInit(opts: {
   label: string;
   file: string;
@@ -605,13 +698,17 @@ function projectFileInit(opts: {
   entry: Record<string, unknown>;
   apply: boolean;
   extraPreview?: string;
+  /** False when the entry has no ${workspaceFolder} (the GUI apps' user-wide configs). */
+  workspaceFolder?: boolean;
 }): boolean {
   const { label, file, topKey, entry, apply } = opts;
   const snippet = JSON.stringify({ [topKey]: { swipium: entry } }, null, 2);
   if (!apply) {
     process.stdout.write(
       `Preview (run with --apply to merge into ${file}):\n${snippet}\n` +
-        `SWIPIUM_PROJECT_ROOT uses \${workspaceFolder}, which ${label} expands to the open folder.\n` +
+        (opts.workspaceFolder === false
+          ? ''
+          : `SWIPIUM_PROJECT_ROOT uses \${workspaceFolder}, which ${label} expands to the open folder.\n`) +
         (opts.extraPreview ?? ''),
     );
     return true;
@@ -619,12 +716,18 @@ function projectFileInit(opts: {
   const existing = existsSync(file) ? readFileSync(file, 'utf8') : null;
   const merged = mergeServerJson(existing, topKey, entry);
   if (merged.status === 'invalid') {
-    process.stdout.write(`Refusing to modify ${file}: ${merged.reason}.\nAdd this under "${topKey}" by hand:\n${snippet}\n`);
-    process.exitCode = 2;
+    refuse(`refusing to modify ${file}: ${merged.reason}.\nAdd this under "${topKey}" by hand:\n${snippet}`);
     return false;
   }
   if (merged.status === 'present') {
-    process.stdout.write(`Already present in ${file} (left unchanged).\n`);
+    const cur = existingJsonEntry(existing, topKey);
+    const same = cur === undefined || JSON.stringify(cur) === JSON.stringify(entry);
+    process.stdout.write(
+      same
+        ? `Already present in ${file} (left unchanged).\n`
+        : `Already present in ${file} (left unchanged), but it differs from the expected entry:\n${snippet}\n` +
+            'To replace it, delete the "swipium" entry from that file and run this again.\n',
+    );
     return true;
   }
   mkdirSync(dirname(file), { recursive: true });
@@ -685,12 +788,11 @@ export async function runInit(args: string[]): Promise<void> {
   }
 
   if (trustLocal && (client !== 'claude' || scope === 'project')) {
-    process.stdout.write(
+    refuse(
       client !== 'claude'
-        ? `--trust-local is only supported for init claude. For ${client}, set ${PREAPPROVE_ENV} in the server env yourself.\n`
-        : `Refusing --trust-local with --scope project: that writes the team-shared .mcp.json. Use --scope local or user.\n`,
+        ? `--trust-local is only supported for init claude. For ${client}, set ${PREAPPROVE_ENV} in the server env yourself.`
+        : `refusing --trust-local with --scope project: that writes the team-shared .mcp.json. Use --scope local or user.`,
     );
-    process.exitCode = 2;
     return;
   }
 
@@ -722,10 +824,7 @@ export async function runInit(args: string[]): Promise<void> {
   const refuseMissingCwd = (): boolean => {
     if (isDir(cwd)) return false;
     const why = existsSync(cwd) ? 'is not a directory' : 'does not exist';
-    process.stdout.write(
-      `Refusing to ${apply ? 'apply' : 'preview'}: cwd ${cwd} ${why}. Run init from your mobile app repo or pass --cwd <dir>.\n`,
-    );
-    process.exitCode = 2;
+    refuse(`refusing to ${apply ? 'apply' : 'preview'}: cwd ${cwd} ${why}. Run init from your mobile app repo or pass --cwd <dir>.`);
     return true;
   };
   // An explicit --cwd that isn't a directory is a usage error even in preview (exit 2, as documented).
@@ -802,7 +901,7 @@ export async function runInit(args: string[]): Promise<void> {
           apply: true,
         });
         if (!ok) {
-          process.stdout.write(`Or ${manual}\n`);
+          process.stderr.write(`Or ${manual}\n`);
           return;
         }
       }
@@ -831,10 +930,9 @@ export async function runInit(args: string[]): Promise<void> {
       // Never append to a config.toml that doesn't parse (Codex would then fail to start).
       const tomlError = tomlSanityError(cur);
       if (tomlError) {
-        process.stdout.write(
-          `Refusing to modify ${cfg}: it does not look like valid TOML (${tomlError}).\nFix it, then rerun, or add this block by hand:\n${block}\n`,
+        refuse(
+          `refusing to modify ${cfg}: it does not look like valid TOML (${tomlError}).\nFix it, then rerun, or add this block by hand:\n${block}`,
         );
-        process.exitCode = 2;
         return;
       }
       const existing = findCodexServerBlock(cur);
@@ -854,8 +952,7 @@ export async function runInit(args: string[]): Promise<void> {
         const why = hasCodexDottedServer(cur)
           ? 'it already defines a swipium server with dotted keys'
           : `appending would make it invalid TOML (${tomlSanityError(`${cur}\n${block}\n`)})`;
-        process.stdout.write(`Refusing to modify ${cfg}: ${why}.\nCompare it by hand with:\n${block}\n`);
-        process.exitCode = 2;
+        refuse(`refusing to modify ${cfg}: ${why}.\nCompare it by hand with:\n${block}`);
         return;
       } else {
         appendFileSync(cfg, `\n${block}\n`);
@@ -898,7 +995,68 @@ export async function runInit(args: string[]): Promise<void> {
       );
       await runVerify();
     }
+  } else if (client === 'claude-desktop' || client === 'windsurf') {
+    const projectRoot = parsed.cwd != null ? cwd : undefined;
+    if (!(await desktopInit(client, { apply, scope, scopeGiven: parsed.scopeGiven === true, node, projectRoot, withSkill }))) return;
   }
 
   process.stdout.write('\nSelf-check anytime: swipium verify\n');
+}
+
+/** `init claude-desktop` / `init windsurf`: merge `mcpServers.swipium` into the app's user-wide
+ *  config. Returns false when refused (exit status already set). */
+async function desktopInit(
+  client: DesktopClient,
+  o: { apply: boolean; scope: string; scopeGiven: boolean; node: string; projectRoot?: string; withSkill: boolean },
+): Promise<boolean> {
+  const label = client === 'claude-desktop' ? 'Claude Desktop' : 'Windsurf';
+  if (o.scopeGiven && o.scope !== 'user') {
+    refuse(
+      `${label} has one user-wide config for every project, so init ${client} only supports --scope user ` +
+        `(got --scope ${o.scope}). Omit --scope, and pass --cwd <app dir> to pin the app it tests.`,
+    );
+    return false;
+  }
+  const file = client === 'claude-desktop' ? claudeDesktopConfigPath() : windsurfConfigPath();
+  if (!file) {
+    refuse(
+      `Claude Desktop has no official Linux app, so there is no config file to write on ${process.platform}. ` +
+        'Use another client (swipium init --help lists them), or add the entry from docs/mcp-server.md "Claude Desktop and Windsurf" by hand.',
+    );
+    return false;
+  }
+  const { entry, npxFallback } = desktopEntry(o.node, o.projectRoot);
+  const notes: string[] = [];
+  if (npxFallback) {
+    notes.push(
+      `Warning: Swipium is running from the npx cache, so the entry uses \`npx -y swipium@${SWIPIUM_VERSION}\` instead of absolute paths. ` +
+        `${label} does not inherit your shell PATH, so it may not find npx or node. ` +
+        `Install Swipium globally (npm install -g swipium) and run \`swipium init ${client}\` again to write absolute paths.`,
+    );
+  }
+  notes.push(
+    o.projectRoot
+      ? `SWIPIUM_PROJECT_ROOT=${o.projectRoot}: ${label} sends no MCP roots, so this pins the app every session tests.`
+      : `No --cwd given, so no SWIPIUM_PROJECT_ROOT is set. ${label} sends no MCP roots: pass projectRoot on each call, ` +
+          'or run this again with --cwd <app dir> (the config serves every project, so that pins one app).',
+  );
+  if (o.withSkill)
+    notes.push(
+      `Skill: not applicable (${label} has no agent skill directory); the same guidance is the MCP resource skill://${SKILL_NAME}/SKILL.md.`,
+    );
+  const ok = projectFileInit({
+    label,
+    file,
+    topKey: 'mcpServers',
+    entry,
+    apply: o.apply,
+    workspaceFolder: false,
+    extraPreview: `${notes.join('\n')}\n`,
+  });
+  if (!ok) return false;
+  if (o.apply) {
+    process.stdout.write(`${notes.join('\n')}\nRestart ${label} (or refresh its MCP servers) to start Swipium. Server-side self-check:\n`);
+    await runVerify();
+  }
+  return true;
 }

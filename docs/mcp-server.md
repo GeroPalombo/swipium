@@ -60,9 +60,9 @@ instead. From a source checkout, run `npm run build` and use
 | --- | --- |
 | `swipium` or `swipium serve` | Runs the stdio MCP server. |
 | `swipium --stdio` (flags only, no subcommand) | Runs the server and warns on stderr that the flags were ignored. `swipium serve <args>` does the same. |
-| `swipium init`, `verify`, `scan`, `suite`, `report`, `gc` | CLI subcommands. See `swipium --help`. |
+| `swipium init`, `verify` (alias `doctor`), `scan`, `suite`, `report`, `gc` | CLI subcommands. See `swipium --help`. |
 | `swipium <flags> <subcommand>` (for example `swipium -y init claude`) | Exits with status 2 and prints the corrected command (`swipium init claude`) instead of starting a server that ignores the subcommand. The suggestion keeps only flags that subcommand takes (`swipium --apply init claude` suggests `swipium init claude --apply`; `swipium --verbose init` suggests `swipium init`). |
-| `swipium <unknown word>` | Prints usage and exits with status 2 instead of starting a server. |
+| `swipium <unknown word>` | Prints usage and exits with status 2 instead of starting a server. A word one edit away from a command (`swipium verfy`), or the start of only one command (`swipium rep`), gets a `did you mean "swipium verify"?` hint. |
 
 On a Node.js older than 22.12 the server and every subcommand print a warning on stderr first, and
 `swipium verify` fails.
@@ -75,7 +75,10 @@ a new registration, not when Claude already has the same one). Options: `--scope
 (default `local`) and `--cwd <app dir>` (default: the directory you run it from), as `--flag value`
 or `--flag=value`. An unknown option, a flag without its value, an extra argument, or a `--cwd`
 that doesn't exist or isn't a directory exits with status 2 and changes nothing, in a preview too
-("Refusing to preview: cwd … does not exist"). `swipium init flows` takes only `--root` and
+("swipium init: refusing to preview: cwd … does not exist"). Every refusal and usage error goes to
+stderr with a `swipium init:` prefix. `swipium init --help` lists each client, where it writes, and
+what the scopes mean: `local` is private to you in this project, `user` is yours in every project,
+and `project` is a file in the repository shared with your team. `swipium init flows` takes only `--root` and
 `--force`; a registration flag there (`--scope`, `--apply`, `--cwd`, `--no-skill`,
 `--trust-local`) exits 2. A failed apply exits with status 1
 (2 for a config file it refuses to edit).
@@ -87,20 +90,22 @@ that doesn't exist or isn't a directory exits with status 2 and changes nothing,
 | Gemini CLI | Runs `gemini mcp add --scope project\|user --timeout 600000 swipium …`; if that fails, merges the entry into the settings file directly (like Cursor) | `.gemini/settings.json` (project, the default), `~/.gemini/settings.json` (`--scope user`) |
 | Cursor | Merges a `swipium` entry under `mcpServers` | `.cursor/mcp.json` (for all projects, add the same entry to `~/.cursor/mcp.json` yourself) |
 | VS Code | Merges a `swipium` entry under `servers`; prints a `code --add-mcp …` line for the user profile | `.vscode/mcp.json` |
-| Claude Desktop | Not supported by `init`; configure manually | `claude_desktop_config.json` |
-| Windsurf | Not supported by `init`; configure manually | `mcp_config.json` (Cascade > MCP settings) |
+| Claude Desktop | Merges a `swipium` entry under `mcpServers` (user scope only; see [Claude Desktop and Windsurf](#claude-desktop-and-windsurf)) | macOS `~/Library/Application Support/Claude/claude_desktop_config.json`, Windows `%APPDATA%\Claude\claude_desktop_config.json`. There is no official Linux app, so `init` refuses there (status 2) |
+| Windsurf | Merges a `swipium` entry under `mcpServers` (user scope only) | `~/.codeium/windsurf/mcp_config.json` (Cascade > MCP settings) |
 
 Which command gets written:
 
 - **Team-shared files** get the portable `npx -y swipium`. That covers Claude `--scope project`,
   Gemini project scope, `.cursor/mcp.json` and `.vscode/mcp.json`.
 - **Machine-local registrations** get this machine's `node` and the absolute path of the installed
-  `dist/index.js`. That covers Claude local and user scope, Gemini user scope, and Codex. The node
+  `dist/index.js`. That covers Claude local and user scope, Gemini user scope, Codex, Claude
+  Desktop and Windsurf. The node
   path is one that survives upgrades: a Homebrew `node` is written as its `opt` path (for example
   `/opt/homebrew/opt/node@22/bin/node`), not the versioned `Cellar` path that `brew upgrade`
   removes; otherwise `init` prefers the `node` on your `PATH` that resolves to the running binary.
   If Swipium itself runs from the npx cache, that path would disappear, so these get
-  `npx -y swipium` too.
+  `npx -y swipium` too (Claude Desktop and Windsurf get `npx -y swipium@<version>` and a warning:
+  run `npm install -g swipium` and `init` again to write absolute paths).
 
 **The swipium-qa skill.** For `claude` and `codex`, `--apply` also writes the agent skill (the
 canonical loop, batching with `qa_flow_run {flowYaml}`, credentials via env, app-control shortcuts
@@ -124,9 +129,11 @@ screen recordings and the Android dumper's jar push then run without a prompt; b
 commands and destructive UI taps still ask. It is refused (exit 2) with `--scope project`, which writes the team-shared
 `.mcp.json`, and for other clients. Rules: [Operator pre-approval](concepts.md#operator-pre-approval).
 
-For Cursor, VS Code and the Gemini fallback, `init` refuses to edit a file that isn't plain JSON
-(for example JSONC with comments), prints the entry to add by hand, and exits with status 2. An
-existing `swipium` entry is left unchanged.
+For Cursor, VS Code, Claude Desktop, Windsurf and the Gemini fallback, `init` refuses to edit a
+file that isn't plain JSON (for example JSONC with comments), prints the entry to add by hand, and
+exits with status 2. Other servers and keys in the file are kept. An existing `swipium` entry is
+left unchanged (re-running is safe); when it differs from the expected one, `init` says so and
+prints the expected entry.
 
 ### Project root
 
@@ -276,6 +283,21 @@ path and Swipium skips it.
 
 #### Claude Desktop and Windsurf
 
+```bash
+swipium init claude-desktop --cwd /absolute/path/to/your/mobile-app --apply
+swipium init windsurf --cwd /absolute/path/to/your/mobile-app --apply
+```
+
+Both apps keep one user-wide config, so these clients take `--scope user` only (the default is
+accepted; `--scope local` or `project` exits with status 2). They send no MCP roots, so `--cwd`
+sets `SWIPIUM_PROJECT_ROOT` to the app it tests; without `--cwd` no project root is set, and each
+call needs a `projectRoot`. The entry runs this machine's `node` on the installed
+`dist/index.js` by absolute path, because GUI apps don't inherit your shell `PATH`. There is no
+skill directory for these apps; the swipium-qa skill is served as the MCP resource
+`skill://swipium-qa/SKILL.md`. Restart the app after `--apply`.
+
+Manual entry (`claude_desktop_config.json` or `~/.codeium/windsurf/mcp_config.json`):
+
 ```json
 {
   "mcpServers": {
@@ -287,6 +309,13 @@ path and Swipium skips it.
   }
 }
 ```
+
+**PATH in GUI apps.** An app started from the Dock, Finder or Start menu doesn't get your shell
+`PATH`, so a bare `npx` (or the `node` it runs) installed by Homebrew, nvm, fnm or Volta may not be
+found and the server fails to start. Use absolute paths instead: `"command"` set to the output of
+`which node` and `"args"` to the absolute path of `dist/index.js` from `npm install -g swipium`
+(`$(npm root -g)/swipium/dist/index.js`), which is what `swipium init claude-desktop` and
+`swipium init windsurf` write.
 
 ### Headless runs
 
@@ -526,12 +555,20 @@ WebDriverAgent keeps running so the next server can reuse it; `qa_wda stop` stop
 swipium verify
 ```
 
-This starts a Swipium server over stdio, checks that every tool this version declares is listed
-(a missing prompt is only a warning), prints their names, count and schema hash, and calls `qa_doctor`. Every failed `qa_doctor`
-check is printed as `[fail] <name>: <detail> -> <fix>`. It prints `✅ verify OK`, `⚠ verify OK with
-warnings` (the environment isn't fully ready), or `❌ verify FAILED`, and exits with status 1 if the
-server doesn't start, a tool is missing, `qa_doctor` errors, or Node.js is older than 22.12.
-`swipium verify --help` prints its usage; any other argument exits with status 2. It starts the copy
+`swipium doctor` is the same command. This starts a Swipium server over stdio, checks that every
+tool this version declares is listed (a missing prompt is only a warning), prints their names, count and schema hash, and
+calls `qa_doctor`. Every failed `qa_doctor` check is printed as `[fail] <name>: <detail> -> <fix>`.
+It prints `✅ verify OK`, `⚠ verify OK with warnings` (the environment isn't fully ready), or
+`❌ verify FAILED`, and exits with status 1 if the server doesn't start, a tool is missing,
+`qa_doctor` errors, or Node.js is older than 22.12.
+
+The server's own JSON log lines (its stderr) are kept out of a passing run. They are printed on
+stderr when verify fails, or always with `--verbose`. `--json` prints the verdict as one JSON
+object on stdout instead of the text summary, for CI: `ok`, `status` (`ok`, `warnings` or
+`failed`), `version`, `tools` and `prompts` (`count`, `expected`, `missing`), `schemaHash`,
+`doctor` (`ran`, `ready`), `warnings` (each failed `qa_doctor` check with `name`, `detail` and
+`fix`) and, on failure, `error`. The exit status is the same. `swipium verify --help` prints its
+usage; any other argument exits with status 2. It starts the copy
 of Swipium you ran it with, not the command your client is configured with. That short-lived
 server skips the startup sweep, so it never adopts or reaps a managed WebDriverAgent, Metro or
 emulator left by an earlier run.

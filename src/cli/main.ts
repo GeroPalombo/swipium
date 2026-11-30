@@ -9,8 +9,14 @@
 
 import { SWIPIUM_VERSION } from '../version.js';
 
-export const SUBCOMMANDS = ['init', 'scan', 'suite', 'verify', 'report', 'gc'] as const;
+export const SUBCOMMANDS = ['init', 'scan', 'suite', 'verify', 'doctor', 'report', 'gc'] as const;
 export type Subcommand = (typeof SUBCOMMANDS)[number];
+
+/** Subcommands that are another name for one above: `swipium doctor` runs `swipium verify`. */
+const SUBCOMMAND_ALIASES: Partial<Record<Subcommand, Subcommand>> = { doctor: 'verify' };
+
+/** Every word `swipium` accepts first, for the "did you mean" hint on an unknown command. */
+export const COMMAND_WORDS: readonly string[] = [...SUBCOMMANDS, 'serve', 'help', 'version'];
 
 /** Options each subcommand accepts (for the "Did you mean" suggestion of misplaced flags only;
  *  each subcommand validates its own argv). */
@@ -18,7 +24,8 @@ const SUBCOMMAND_FLAGS: Record<Subcommand, readonly string[]> = {
   init: ['--apply', '--scope', '--cwd', '--no-skill', '--trust-local', '--root', '--force', '--help', '-h'],
   scan: ['--check', '--dry-run', '--no-write', '--help', '-h'],
   suite: ['--suite', '--force', '--strict', '--help', '-h'],
-  verify: ['--help', '-h'],
+  verify: ['--json', '--verbose', '--help', '-h'],
+  doctor: ['--json', '--verbose', '--help', '-h'],
   report: ['--format', '--latest', '--session', '--report', '--root', '--out', '--fail-on-gate', '--max-age', '--help', '-h'],
   gc: ['--dry-run', '--days', '--keep', '--help', '-h'],
 };
@@ -30,8 +37,9 @@ export type ParsedCommand =
   | { kind: 'help' }
   | { kind: 'version' }
   | { kind: 'sub'; cmd: Subcommand; rest: string[] }
-  /** suggestion: the subcommand one edit away from `cmd` (`swipium sutie` > suite), if any. */
-  | { kind: 'unknown'; cmd: string; suggestion?: Subcommand }
+  /** suggestion: the command one edit away from `cmd` (`swipium sutie` > suite), or the only
+   *  command `cmd` is a prefix of (`swipium rep` > report), if any. */
+  | { kind: 'unknown'; cmd: string; suggestion?: string }
   /** Flags placed BEFORE a subcommand (`swipium -y init claude`): exit 2 with the corrected command
    *  rather than starting a stdio server that ignores the subcommand and waits on stdin. */
   | { kind: 'misplaced'; cmd: Subcommand; flags: string[]; suggestion: string };
@@ -41,15 +49,17 @@ export const USAGE = `swipium ${SWIPIUM_VERSION}: MCP server for mobile QA (Andr
 Usage:
   swipium                     Start the stdio MCP server (what MCP clients run). Alias: swipium serve
   swipium init <client>       Preview (default) or --apply the MCP client registration
-                              clients: claude | codex | gemini | cursor | vscode   (also: init flows)
+                              clients: claude | codex | gemini | cursor | vscode | claude-desktop | windsurf
                               options: [--apply] [--scope local|user|project] [--cwd <app dir>]
                                        [--no-skill] (claude/codex also install the swipium-qa skill)
                                        [--trust-local] (claude, local/user scope: pre-approve consents that run no code)
-  swipium verify              Start the server over stdio, list its tools, run qa_doctor
-  swipium scan [path]         Inspect a project; scaffold .swipium/ unless BLOCKED
-                              options: [--check | --dry-run | --no-write]
   swipium init flows [--root <dir>] [--force]
                               Scaffold Flow V2 templates under .swipium/flows (--force overwrites)
+  swipium verify [--json] [--verbose]
+                              Start the server over stdio, list its tools, run qa_doctor
+                              (alias: swipium doctor)
+  swipium scan [path]         Inspect a project; scaffold .swipium/ unless BLOCKED
+                              options: [--check | --dry-run | --no-write]
   swipium suite <lint|compile|init> [projectRoot] [--suite suites/smoke.yaml]
                               options: [--strict] (lint: warnings fail too) [--force] (compile: overwrite hand edits)
   swipium report --format junit|sarif|github-summary|markdown|json|html
@@ -78,7 +88,10 @@ export function parseCommand(argv: string[], warn: (msg: string) => void = (m) =
   }
   if (cmd === '--help' || cmd === '-h' || cmd === 'help') return { kind: 'help' };
   if (cmd === '--version' || cmd === '-v' || cmd === 'version') return { kind: 'version' };
-  if ((SUBCOMMANDS as readonly string[]).includes(cmd)) return { kind: 'sub', cmd: cmd as Subcommand, rest };
+  if ((SUBCOMMANDS as readonly string[]).includes(cmd)) {
+    const sub = cmd as Subcommand;
+    return { kind: 'sub', cmd: SUBCOMMAND_ALIASES[sub] ?? sub, rest };
+  }
   if (cmd.startsWith('-')) {
     const subIdx = argv.findIndex((a) => (SUBCOMMANDS as readonly string[]).includes(a));
     if (subIdx > 0) {
@@ -106,8 +119,19 @@ export function parseCommand(argv: string[], warn: (msg: string) => void = (m) =
     warn(`swipium: ignoring unrecognized flag(s) ${ignoredFlags.join(' ')}, starting the stdio MCP server (see swipium --help)\n`);
     return { kind: 'serve', ignoredFlags, ...(verifyChild ? { orphanSweep: false as const } : {}) };
   }
-  const suggestion = didYouMean(cmd, SUBCOMMANDS);
+  const suggestion = suggestCommand(cmd);
   return suggestion ? { kind: 'unknown', cmd, suggestion } : { kind: 'unknown', cmd };
+}
+
+/** The command an unknown first word most likely meant: one edit away (`verfy` > verify), else
+ *  the only command it is a prefix of (3+ characters: `rep` > report). Undefined when ambiguous. */
+export function suggestCommand(input: string, candidates: readonly string[] = COMMAND_WORDS): string | undefined {
+  const close = didYouMean(input, candidates);
+  if (close) return close;
+  const needle = input.toLowerCase();
+  if (needle.length < 3) return undefined;
+  const prefixed = candidates.filter((c) => c !== needle && c.startsWith(needle));
+  return prefixed.length === 1 ? prefixed[0] : undefined;
 }
 
 /** True when `a` and `b` differ by at most one insertion, deletion, substitution, or swap of two

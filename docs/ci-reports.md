@@ -51,18 +51,19 @@ swipium report --format <html|junit|sarif|github-summary|markdown|json>
   or self-hosted runners, where `~/.swipium/runs` survives between jobs.
 - **`--session <id>`** picks one session. **`--report <file>`** renders a report JSON you copied
   yourself, for example from a downloaded artifact.
+- **`--latest` with `--session` or `--report`** is a usage error (exit 2): pick one source.
 - **Boolean flags** (`--fail-on-gate`, `--latest`, `--help`) take no value: `--fail-on-gate=false`
   is a usage error (exit 2). Leave the flag out to turn it off.
 - **Output.** The file goes to stdout, or to `--out` (parent directories are created). The verdict
   line `Release gate: PASS|BLOCK: <reason> (session <id>, report saved <ISO time>)` always goes to
-  stderr.
+  stderr. Errors go to stderr too, prefixed `swipium report:`.
 - **Exit codes:**
 
   | Code | Meaning |
   | --- | --- |
   | `0` | The file was written. The gate passed, or it blocked but `--fail-on-gate` was not set. |
   | `1` | `--fail-on-gate` was set and the release-gate policy blocks. |
-  | `2` | Usage error, unknown format, no session or report found, the file is not a Swipium report, the report is older than `--max-age`, `--fail-on-gate --latest` found newer sessions without a report (and no `--max-age`), `.swipium/policy.json` is invalid, the format could not be rendered, or the `--out` file could not be written. |
+  | `2` | Usage error (including `--latest` with `--session` or `--report`), unknown format, no session or report found, the file is not a Swipium report, the report is older than `--max-age`, `--fail-on-gate --latest` found newer sessions without a report (and no `--max-age`), `.swipium/policy.json` is invalid, the format could not be rendered, or the `--out` file could not be written. |
 
 - **Secrets.** Raw secret values are never written to disk, so the CLI can't scrub them later.
   Instead, `qa_report` deep-redacts the whole report with the session's registered secrets before
