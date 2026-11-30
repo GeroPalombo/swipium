@@ -169,6 +169,10 @@ describe('visual_diff matches visual comparisons only', () => {
     expect(isVisualFailure(n({ evidenceKind: 'manual_review', method: 'visual' }))).toBe(false);
     expect(isVisualFailure(n({ evidenceKind: 'visual_match', source: 'qa_note' }))).toBe(false);
     expect(isVisualFailure(n({ evidenceKind: 'visual_match', outcome: 'pass' }))).toBe(false);
+    // A Swipium flow outcome records visualStep, not a step list; an agent note never counts.
+    expect(isVisualFailure(n({ origin: 'flow', visualStep: true }))).toBe(true);
+    expect(isVisualFailure(n({ origin: 'flow' }))).toBe(false);
+    expect(isVisualFailure(n({ origin: 'agent', source: 'qa_note', visualStep: true }))).toBe(false);
   });
 });
 
