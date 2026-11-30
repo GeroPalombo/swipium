@@ -42,6 +42,7 @@ import type { Session, SessionStore } from '../../session/store.js';
 import { type State, type PlanStep, type TestThisInput, selToPlatform } from './types.js';
 import { runExecuteMode } from './execute.js';
 import { envCredentialsAvailable, hasUsableCredentials, rememberTestThisIntent } from './sessionIntent.js';
+import { RECOMMENDED_JOB_WAIT_MS } from '../../tools/jobs.js';
 
 export async function handleTestThis(server: McpServer, sessions: SessionStore, input: TestThisInput): Promise<CallToolResult> {
   const {
@@ -557,7 +558,7 @@ export async function handleTestThis(server: McpServer, sessions: SessionStore, 
             `Visual-only alternative now: qa_test_this ${JSON.stringify(visualSmoke)}`,
             // The blocked plan never bound the simulator to the session: name it, or setup / attach
             // fail with NO_DEVICE / MULTIPLE_DEVICES.
-            `Or set up WDA in one step: qa_wda { action:"setup"${targetUdid ? `, device:"${targetUdid}"` : ''} } (builds if needed and starts it on this simulator's own port; poll qa_job_status), then qa_wda { action:"attach"${targetUdid ? `, device:"${targetUdid}"` : ''} }, then re-run the same qa_test_this call.`,
+            `Or set up WDA in one step: qa_wda { action:"setup"${targetUdid ? `, device:"${targetUdid}"` : ''} } (builds if needed and starts it on this simulator's own port; poll qa_job_status with waitMs:${RECOMMENDED_JOB_WAIT_MS}), then qa_wda { action:"attach"${targetUdid ? `, device:"${targetUdid}"` : ''} }, then re-run the same qa_test_this call.`,
             ...(appMapUri ? [`Static app map is still available: qa_app_map_read { projectRoot:"${root}" }`] : []),
           ],
           extra: {

@@ -181,7 +181,7 @@ describe('report head + blocked fix', () => {
     expect(typedBlockerFromCode('NOT_A_CODE').howToFix).not.toMatch(/qa_explain_blocker/);
   });
 
-  it('finisher: completed inlines the report head (structured + text) and points at report.md; blocked carries the fix', async () => {
+  it('finisher: completed inlines the report head (structured + text) and says to relay it; blocked carries the fix', async () => {
     const root = mkdtempSync(join(tmpdir(), 'swipium-results-'));
     try {
       const sessions = new SessionStore();
@@ -206,7 +206,8 @@ describe('report head + blocked fix', () => {
       const done = await run('completed');
       const r = done.result as Record<string, unknown>;
       expect(String(r.reportMdUri)).toMatch(/report-\d+-summary\.md$/);
-      expect(r.nextRecommendedAction).toMatchObject({ tool: 'qa_get_artifact', args: { uri: r.reportMdUri } });
+      // The head is inline (same summary as report.md): relay it, no qa_get_artifact round trip.
+      expect(r.nextRecommendedAction).toMatchObject({ tool: 'none', args: { reportHtmlPath: r.reportHtmlPath } });
       expect(String(r.reportHead)).toContain('Health: native');
       expect(String(r.reportHtmlPath)).toMatch(/report\/report\.html$/);
       expect(String(r.reportHead).length).toBeLessThanOrEqual(REPORT_HEAD_MAX_CHARS);

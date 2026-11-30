@@ -7,6 +7,7 @@
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { qaOk, qaError, unknownSessionError } from '../lib/result.js';
+import { jobPollCall } from './jobs.js';
 import { requireConsent, consumeConsent } from '../consent/consent.js';
 import { blockedDeviceResult, getDriver } from '../session/attach.js';
 import { linkExploreStep, runExplore } from '../explore/runner.js';
@@ -270,7 +271,7 @@ export function registerExplore(server: McpServer, sessions: SessionStore): void
       ).catch((e: unknown) => failCrashedJob(sessions, session, job, 'exploration', e));
       return qaOk(
         { sessionId: session.id, state: 'running', jobId: job.jobId, kind: job.kind },
-        `🧭 guided exploration started as job ${job.jobId}. Poll qa_job_status { sessionId:"${session.id}", jobId:"${job.jobId}" } for the screen graph + terminal state.`,
+        `🧭 guided exploration started as job ${job.jobId}. Poll ${jobPollCall(session.id, job.jobId)} for the screen graph + terminal state.`,
       );
     },
   );
@@ -291,7 +292,11 @@ async function runExploreJob(
   try {
     const { driver, blocked } = await getDriver(session);
     if (!driver) {
-      upd({ status: 'failed', error: blocked ? `${blocked.failureCode}: ${blocked.detail}` : 'no driver', endedAt: Date.now() });
+      upd({
+        status: 'failed',
+        error: blocked ? `${blocked.failureCode}: ${blocked.detail}` : 'NO_DEVICE: no driver bound',
+        endedAt: Date.now(),
+      });
       return;
     }
     const res = await runExplore(sessions, session, driver, opts, { signal, onProgress: (p) => prog.event(p) });
@@ -430,6 +435,6 @@ async function runExploreJob(
   } catch (e) {
     if (signal?.aborted) return;
     log('error', 'explore job failed', { jobId: job.jobId, err: String(e) });
-    upd({ status: 'failed', error: String(e), resultText: `❌ exploration error: ${String(e)}`, endedAt: Date.now() });
+    upd({ status: 'failed', error: `UNKNOWN: ${String(e)}`, resultText: `❌ exploration error: ${String(e)}`, endedAt: Date.now() });
   }
 }

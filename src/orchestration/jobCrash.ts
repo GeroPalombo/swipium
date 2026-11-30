@@ -11,6 +11,8 @@ export function failCrashedJob(sessions: SessionStore, session: Session, job: Jo
   sessions.updateJobIfRunning(session, job, {
     status: 'failed',
     error: String(e),
+    // A crash has no typed cause: qa_job_status reports failureCode UNKNOWN.
+    result: { failureCode: 'UNKNOWN' },
     resultText: `❌ ${what} failed: ${String(e)}`,
     endedAt: Date.now(),
   });

@@ -11,6 +11,7 @@
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { qaOk, qaError, qaAnnotate, unknownSessionError } from '../lib/result.js';
+import { jobPollCall } from './jobs.js';
 import { qaFail } from '../oracle/failures.js';
 import { requireConsent, consumeConsent } from '../consent/consent.js';
 import { resolveProjectRoot, unresolvedProjectRootError } from '../context/projectRoot.js';
@@ -168,7 +169,7 @@ export function registerBuild(server: McpServer, sessions: SessionStore): void {
       return qaAnnotate(
         qaOk(
           { jobId: job.jobId, status: 'running', kind: job.kind, plan },
-          `Started ${plan.framework}/${platform} build as job ${job.jobId}. Poll qa_job_status { sessionId:"${session.id}", jobId:"${job.jobId}" }.`,
+          `Started ${plan.framework}/${platform} build as job ${job.jobId}. Poll ${jobPollCall(session.id, job.jobId)}.`,
         ),
         notes,
       );

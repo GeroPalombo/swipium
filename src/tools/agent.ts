@@ -19,6 +19,7 @@ import type { Session, SessionStore } from '../session/store.js';
 import { recallTestThisIntent, markLoginDeclined } from '../orchestration/testThis/sessionIntent.js';
 import { SECRET_VAR_NAME } from '../flows/schema.js';
 import { RECOMMENDED_JOB_WAIT_MS } from './jobs.js';
+import { NO_TOOL_CALL } from '../orchestration/envelope.js';
 import { handleTestThis } from '../orchestration/testThis/plan.js';
 import type { TestThisInput } from '../orchestration/testThis/types.js';
 import { burnConsent } from '../consent/consent.js';
@@ -28,7 +29,7 @@ import { orphanedNetworkChanges, orphanedNetworkWarning } from './network.js';
 /** nextBestAction steps that drive the device (pointless while the session's device is gone). */
 /** Next steps an offline device does NOT override: the run is already reported (every
  *  other step, qa_generate and qa_report included, waits until the device is back). */
-const OFFLINE_KEEPS_TOOLS = new Set(['qa_get_artifact']);
+const OFFLINE_KEEPS_TOOLS = new Set(['qa_get_artifact', NO_TOOL_CALL]);
 
 function budgetRemaining(s: Session): { minutes: number; actions: number; screenshots: number } {
   const elapsedMin = (Date.now() - s.createdAt) / 60000;
@@ -108,8 +109,9 @@ function latestReport(s: Session): { uri: string; createdAt: number } | undefine
  *  An explicit state ladder, evaluated top-down, the first matching state wins. Every rung keys
  *  on state its recommended tool CHANGES, so following the advice always advances the ladder:
  *    1. a job is running                   > qa_job_status (poll it)
- *    2. the last qa_test_this job ended    > its nextRecommendedAction (report / the blocker's fix /
- *       and nothing happened since            answer the needs_input question), but only until that
+ *    2. the last qa_test_this job ended    > its nextRecommendedAction (relay the inline reportHead,
+ *       and nothing happened since            tool "none", terminal like rung 9 / read report.md /
+ *                                             the blocker's fix / answer the needs_input question), but only until that
  *                                             action is observably done: a report newer than the job,
  *                                             an answer (stored input / resume call) newer than the job
  *                                             (> re-run the autopilot with it), or the blocker's fix
@@ -137,7 +139,7 @@ export function nextBestAction(
     return {
       tool: 'qa_job_status',
       why: `job ${lastJob.jobId} (${lastJob.kind}) is still running`,
-      args: { sessionId: sid, jobId: lastJob.jobId },
+      args: { sessionId: sid, jobId: lastJob.jobId, waitMs: RECOMMENDED_JOB_WAIT_MS },
     };
   // 2. The last autopilot job is terminal and nothing was exercised after it: its own
   //    nextRecommendedAction is authoritative (a finished run must not be re-smoked).
@@ -183,7 +185,9 @@ export function nextBestAction(
         why:
           result.state === 'needs_input'
             ? `last job ${lastJob.jobId} is waiting on one question: ${nra.why ?? 'answer it and resume'}`
-            : `last job ${lastJob.jobId} ${result.state}: ${nra.why ?? 'follow its recommendation'}; no further calls needed after that`,
+            : nra.tool === NO_TOOL_CALL
+              ? `last job ${lastJob.jobId} ${result.state}: ${nra.why ?? 'relay its result to the user'}`
+              : `last job ${lastJob.jobId} ${result.state}: ${nra.why ?? 'follow its recommendation'}; no further calls needed after that`,
         args: { ...(nra.args ?? {}) },
       };
   }
@@ -238,7 +242,7 @@ function ladderRest(s: Session, goal?: string): { tool: string; why: string; arg
   // 9. Terminal: a report newer than any activity exists. Read it; nothing else to do.
   return {
     tool: 'qa_get_artifact',
-    why: 'the run is reported. Read the report; no further Swipium calls are needed',
+    why: 'the run is reported. Relay its summary (the reportHead qa_report returned) and reportHtmlPath to the user; read this only if that summary is not at hand. No further Swipium calls are needed',
     args: { uri: report!.uri },
   };
 }
@@ -251,7 +255,7 @@ export const SERVER_INSTRUCTIONS = [
   'First call: qa_test_this {waitForCompletion:true} (mode defaults to "execute"; optional goal e.g. "release_gate"): builds/finds the app, prepares a device, tests and reports; returns {sessionId, jobId} (often after requiresConsent).',
   `If state is "running", poll qa_job_status {sessionId, jobId, waitMs:${RECOMMENDED_JOB_WAIT_MS}} until status is not "running". result.state: completed | blocked | unsafe | needs_input.`,
   '',
-  'completed: read report.md (qa_get_artifact, URI in nextRecommendedAction), share reportHtmlPath, then stop unless asked.',
+  'completed: relay reportHead, share reportHtmlPath, stop unless asked (no reportHead: qa_get_artifact report.md).',
   'needs_input: relay exactly the one returned question, then make the returned `resume` call (qa_continue_from_blocker). Never invent questions.',
   'blocked / unsafe: relay failureCode, owner and the fix (nextRecommendedAction). A build failure is not a test failure.',
   'Consent: with MCP elicitation the user is prompted; otherwise show requiresConsent, re-call with consentId + approve:true only after they agree. CONSENT_DECLINED/_CANCELLED/_REFUSED: nothing ran, do not retry unasked.',
@@ -286,7 +290,11 @@ export function orientation(goal?: TestGoal) {
       until: 'status is no longer "running" (done | failed | cancelled; a cancelled job has no result)',
       terminalStates: ['completed', 'blocked', 'unsafe', 'needs_input'],
     },
-    report: { tool: 'qa_get_artifact', args: { uri: '<report.md URI from the terminal result nextRecommendedAction>' } },
+    // A completed qa_test_this result carries reportHead (the same summary as report.md): relay it.
+    report: {
+      completed: 'Relay result.reportHead to the user and give them result.reportHtmlPath, then stop.',
+      withoutReportHead: { tool: 'qa_get_artifact', args: { uri: '<report.md URI from the terminal result nextRecommendedAction>' } },
+    },
     goals: TEST_GOALS,
     rules: {
       needsInput:
@@ -295,7 +303,7 @@ export function orientation(goal?: TestGoal) {
         'Relay failureCode, owner, what was tried, and the fix the result carries (nextRecommendedAction). A build failure is not a test failure.',
       consent:
         'Clients with MCP elicitation prompt the user directly. Otherwise show requiresConsent to the user; re-call with consentId + approve:true only after they agree. CONSENT_DECLINED / CANCELLED / REFUSED: nothing ran, do not retry without asking.',
-      stop: 'Ask the user only on needs_input or a consent request; otherwise continue. After a completed job, read the report and stop.',
+      stop: 'Ask the user only on needs_input or a consent request; otherwise continue. After a completed job, relay its reportHead (or read report.md when it has none) and stop.',
       iosVisualOnly:
         'An iOS Simulator without WebDriverAgent is visual-only: use qa_screenshot + qa_visual, or attach WebDriverAgent via qa_wda.',
       batching: 'Batch 3+ known steps in one qa_flow_run {sessionId, flowYaml} instead of one qa_act per step.',
@@ -312,7 +320,7 @@ export function orientation(goal?: TestGoal) {
     nextBestAction: {
       tool: 'qa_test_this',
       why: goal ? `no session yet, run the autopilot for goal "${goal}"` : 'no session yet, start the autopilot',
-      args: { mode: 'execute', ...(goal ? { goal } : {}) },
+      args: { mode: 'execute', waitForCompletion: true, ...(goal ? { goal } : {}) },
     },
   };
 }
@@ -341,8 +349,8 @@ export function registerAgentTools(server: McpServer, sessions: SessionStore): v
         const summary =
           `Swipium v${o.swipiumVersion} (${o.tools} tools, ${o.prompts} prompts)\n` +
           `1. ${o.firstCall.tool} ${JSON.stringify(o.firstCall.args)}\n` +
-          `2. ${o.polling.tool} {sessionId, jobId, waitMs} until status ≠ running; result.state ∈ {${o.polling.terminalStates.join(', ')}}\n` +
-          `3. ${o.report.tool} { uri: reportMdUri }, then stop\n` +
+          `2. ${o.polling.tool} {sessionId, jobId, waitMs:${o.polling.args.waitMs}} until status ≠ running; result.state ∈ {${o.polling.terminalStates.join(', ')}}\n` +
+          `3. completed: relay result.reportHead and give the user reportHtmlPath, then stop (no reportHead: ${o.report.withoutReportHead.tool} { uri: reportMdUri })\n` +
           'requiresConsent > show it to the user; needs_input > ask the one returned question; otherwise continue.\n' +
           o.capabilityGroups.map((g) => `[${g.group}] ${g.purpose}`).join('\n');
         return qaOk(o, summary);
@@ -418,7 +426,9 @@ export function registerAgentTools(server: McpServer, sessions: SessionStore): v
           : '') +
         (s.workarounds.length ? `\nworkarounds: ${s.workarounds.length}` : '') +
         (networkWarning ? `\nWARNING: ${networkWarning}` : '') +
-        `\nnext: ${next.tool} ${JSON.stringify(next.args)} (${next.why})`;
+        (next.tool === NO_TOOL_CALL
+          ? `\nnext: no call needed (${next.why})`
+          : `\nnext: ${next.tool} ${JSON.stringify(next.args)} (${next.why})`);
       return qaOk(status, summary);
     },
   );

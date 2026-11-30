@@ -16,7 +16,7 @@ export const SKILL_DESCRIPTION =
 /** The canonical autopilot loop (prompts splice it in after their own first call). */
 export const LOOP_STEPS = [
   `If the result says state:"running", poll qa_job_status {sessionId, jobId, waitMs:${RECOMMENDED_JOB_WAIT_MS}} until status is not "running".`,
-  'completed: read report.md (qa_get_artifact on the report URI in nextRecommendedAction), give the user the reportHtmlPath (report.html opens in any browser, offline), then stop unless the user wants more.',
+  'completed: relay reportHead (the report summary, inline in the result, same as report.md) to the user and give them the reportHtmlPath (report.html opens in any browser, offline), then stop unless the user wants more. A result without reportHead (qa_test_feature): read report.md first (qa_get_artifact on the URI in nextRecommendedAction).',
   'needs_input: relay exactly the one returned question, then make the returned `resume` call (qa_continue_from_blocker). It starts the resumed job itself when no new consent is needed; poll that jobId.',
   'blocked / unsafe: relay failureCode, owner and the fix the result carries (nextRecommendedAction). A build failure is not a test failure.',
   'requiresConsent: with MCP elicitation the user is asked directly. Otherwise show it to the user and re-call with consentId + approve:true only after they agree. CONSENT_DECLINED / _CANCELLED / _REFUSED: nothing ran, do not retry without asking.',
@@ -73,7 +73,7 @@ Ask the user only on needs_input or consent; otherwise keep going. \`qa_status {
 ## One feature or one bug
 
 - One feature: \`qa_test_feature {feature:"<name>", mode:"execute"}\`, then the same loop.
-- One bug: \`qa_test_this {goal:"reproduce_bug", goalText:"<steps and symptom>", waitForCompletion:true}\`. Record what you find with \`qa_note\` and attach evidence (\`qa_screenshot\`).
+- One bug: \`qa_test_this {goal:"reproduce_bug", goalText:"<steps and symptom>", waitForCompletion:true}\`. Record what you find with \`qa_note {outcome:"fail", ...}\`: a pass/fail note takes its own checkpoint screenshot (outside the screenshot budget), so no separate qa_screenshot is needed.
 
 ## Batching
 
@@ -93,9 +93,9 @@ An iOS Simulator without WebDriverAgent is visual-only (BACKEND_UNSUPPORTED from
 
 ## Making the run durable
 
-After a clean run, \`qa_generate {sessionId, target:"flow"}\` drafts a replayable .swipium/flows/*.yaml and \`qa_suite_generate {sessionId}\` merges test cases into .swipium/test-suite.json.
+After a clean run, \`qa_generate {sessionId, target:"flow", save:true}\` writes a replayable .swipium/flows/*.yaml (without save:true it only returns the draft) and \`qa_suite_generate {sessionId}\` merges test cases into .swipium/test-suite.json.
 
-With \`SWIPIUM_TOOLS=core\`, qa_flow_check, qa_network, qa_suite_generate and qa_suite_lint are hidden; they need \`SWIPIUM_TOOLS=all\` (the default).
+With \`SWIPIUM_TOOLS=core\`, qa_flow_check, qa_network, qa_suite_generate and qa_suite_lint are hidden; they need \`SWIPIUM_TOOLS=all\` (the default). Under core, validate a flow with \`qa_flow_run {mode:"plan", flowYaml}\` instead of qa_flow_check.
 
 ## CI
 

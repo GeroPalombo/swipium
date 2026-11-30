@@ -3,6 +3,7 @@
 // outcome is summarizable from structured output without log parsing.
 
 import {
+  NO_TOOL_CALL,
   buildTerminalEnvelope,
   typedBlockerFromCode,
   type NextRecommendedAction,
@@ -128,8 +129,8 @@ export function createFinisher(ctx: FinishContext): Finish {
         : session.findings.some((f) => f.layer === 'app' && f.severity === 'medium')
           ? 'degraded'
           : 'OK');
-    // The report already exists, so point the agent AT it (report.md, the agent-readable copy), not
-    // back at qa_report. A blocked run points at the blocker's concrete fix (or nothing).
+    // The report already exists: a completed run carries its head inline (relay it, no call);
+    // without a head, point the agent AT report.md (the agent-readable copy), not back at qa_report. A blocked run points at the blocker's concrete fix (or nothing).
     const question = extra.needsInput as
       { kind?: string; question?: string; resume?: { tool: string; args: Record<string, unknown> } } | undefined;
     const blockers =
@@ -150,13 +151,23 @@ export function createFinisher(ctx: FinishContext): Finish {
             why: `Ask the user exactly this one question, then resume with their answer: ${question.question ?? question.kind ?? 'input needed'}`,
           }
         : state === 'completed'
-          ? readUri
+          ? reportHead
             ? {
-                tool: 'qa_get_artifact',
-                args: { uri: readUri },
-                why: `Read the report (report.md: ${readUri})`,
+                // The report head is inline (same summary as report.md): relaying it needs no call.
+                tool: NO_TOOL_CALL,
+                args: reportHtmlPath ? { reportHtmlPath } : {},
+                why:
+                  'Relay reportHead (in this result) to the user' +
+                  (reportHtmlPath ? ` and give them reportHtmlPath (${reportHtmlPath}; opens in any browser, offline)` : '') +
+                  '. No further Swipium calls are needed.',
               }
-            : { tool: 'qa_report', args: { sessionId: session.id }, why: 'Generate the report' }
+            : readUri
+              ? {
+                  tool: 'qa_get_artifact',
+                  args: { uri: readUri },
+                  why: `Read the report (report.md: ${readUri})`,
+                }
+              : { tool: 'qa_report', args: { sessionId: session.id }, why: 'Generate the report' }
           : blockers[0]
             ? blockerFixAction(blockers[0], session.id)
             : null;
@@ -182,6 +193,8 @@ export function createFinisher(ctx: FinishContext): Finish {
     upd({
       // needs_input is a clean pause (the run did what it could and asks ONE question), not a failure.
       status: state === 'completed' || state === 'needs_input' ? 'done' : 'failed',
+      // A failed job states its code first ("<code>: <blocker>"), like every other failed job.
+      ...(state === 'completed' || state === 'needs_input' ? {} : { error: `${failureCode ?? 'UNKNOWN'}: ${blockerLine(summary)}` }),
       progress: state,
       result: {
         ...envelope,
@@ -221,6 +234,11 @@ export function createFinisher(ctx: FinishContext): Finish {
       endedAt: Date.now(),
     });
   };
+}
+
+/** The blocker summary's first line without its leading status glyph, for the job's `error`. */
+function blockerLine(summary: string): string {
+  return (summary.split('\n')[0] ?? '').replace(/^[^\p{L}\p{N}]+/u, '').trim() || 'run stopped';
 }
 
 /** Tools a blocker's recovery text may name, with the args Swipium can fill in for them. Re-running
