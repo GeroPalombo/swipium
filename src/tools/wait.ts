@@ -112,8 +112,9 @@ export function registerWait(server: McpServer, sessions: SessionStore): void {
 
       // Cancellation (notifications/cancelled): the call's signal is scoped by the tool wrapper
       // (abortScope), so every poll checks it and the pause between polls wakes on abort.
+      // do/while: the condition is checked at least once, so timeoutMs:0 means "satisfied right now?".
       try {
-        while (Date.now() < deadline) {
+        do {
           throwIfCancelled();
           if (cond === 'wda_ready') {
             const probeMs = Math.max(250, Math.min(1500, deadline - Date.now()));
@@ -263,7 +264,7 @@ export function registerWait(server: McpServer, sessions: SessionStore): void {
               );
           }
           await sleepOrCancel(Math.min(POLL_INTERVAL_MS, Math.max(0, deadline - Date.now())));
-        }
+        } while (Date.now() < deadline);
       } catch (e) {
         if (isAbortError(e)) return cancelledResult(`qa_wait ${cond} cancelled: the call was aborted before the condition held`);
         throw e;

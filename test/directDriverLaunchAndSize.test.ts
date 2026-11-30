@@ -1,5 +1,6 @@
 // DirectDriver, adb faked through lib/spawn.run:
 //  - launchAppWithArgs / openUrl throw on an `Error:` line from `am start` (it exits 0 then)
+//  - launchApp / relaunchCleanTask fall back when that line is on stderr
 //  - screenSize() ignores a dump taken before a Swipium orientation change
 //  - a size read while the rotation is unknown is never cached
 //  - SWIPIUM_ANDROID_DUMPER other than "agent" counts as off (the exec-out hint still shows)
@@ -80,6 +81,42 @@ describe('am start errors', () => {
       }),
     );
     await expect(new DirectDriver('emulator-5554').openUrl('acme://x')).rejects.toThrow(/unable to resolve Intent/);
+  });
+});
+
+describe('launchApp and relaunchCleanTask read am start errors from stderr', () => {
+  // Android 7+: stdout carries only the Starting line, the Error line is on stderr.
+  const stderrOnAmStart = () =>
+    runMock.mockImplementation((_cmd: string, args: string[]) => {
+      const key = args.slice(3).join(' ');
+      if (key.startsWith('am start'))
+        return Promise.resolve({
+          code: 0,
+          stdout: 'Starting: Intent { cmp=com.acme.app/.MainActivity }\n',
+          stderr: 'Error: Activity class {com.acme.app/.MainActivity} does not exist.\n',
+          timedOut: false,
+        });
+      const a = [...answers.entries()].find(([k]) => key.startsWith(k))?.[1] ?? '';
+      return a instanceof Error ? Promise.reject(a) : Promise.resolve(res(a));
+    });
+  const monkeyCalls = () => runMock.mock.calls.filter((c) => sub(c[1] as string[]).startsWith('monkey -p')).length;
+
+  it('launchApp falls back to monkey', async () => {
+    stderrOnAmStart();
+    await new DirectDriver('emulator-5554').launchApp('com.acme.app');
+    expect(monkeyCalls()).toBe(1);
+  });
+
+  it('launchApp does not run monkey when am start succeeded', async () => {
+    await new DirectDriver('emulator-5554').launchApp('com.acme.app');
+    expect(monkeyCalls()).toBe(0);
+  });
+
+  it('relaunchCleanTask falls back to force-stop and a plain launch', async () => {
+    stderrOnAmStart();
+    await new DirectDriver('emulator-5554').relaunchCleanTask('com.acme.app');
+    expect(runMock.mock.calls.filter((c) => sub(c[1] as string[]).startsWith('am force-stop')).length).toBe(1);
+    expect(monkeyCalls()).toBe(1);
   });
 });
 

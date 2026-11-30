@@ -86,6 +86,29 @@ export function wdaTypeFailedBeforeTyping(e: unknown): boolean {
   return /no such element|stale element|not attached to the page|has keyboard focus/i.test(text);
 }
 
+/** PURE: is this failed find WDA's answer that no element matches (404 / `no such element`)?
+ *  Only that answer means "not there"; timeouts, refused connections, 5xx and aborts do not. */
+export function wdaElementNotFound(e: unknown): boolean {
+  if (isAbortError(e)) return false;
+  if (e instanceof WdaHttpError) {
+    const text = `${e.message} ${e.body}`;
+    return e.status === 404 || /no such element|unable to find an element/i.test(text);
+  }
+  // findWdaElement's own error when WDA answered 200 without an element id.
+  return /WDA could not resolve element/.test(String((e as Error)?.message ?? e));
+}
+
+/** PURE: did WDA refuse the find because the selector itself is malformed (400, `invalid selector`,
+ *  or an unparsable predicate / class chain)? */
+export function wdaSelectorRejected(e: unknown): boolean {
+  if (!(e instanceof WdaHttpError)) return false;
+  const text = `${e.message} ${e.body}`;
+  return (
+    e.status === 400 ||
+    /invalid selector|invalid argument|unable to parse|cannot parse|predicate.*(?:invalid|parse)|class chain.*(?:invalid|parse)/i.test(text)
+  );
+}
+
 function errorSummary(e: unknown): string {
   return String((e as Error)?.message ?? e)
     .replace(/\s+/g, ' ')
@@ -692,7 +715,12 @@ export class WdaDriver implements Driver {
         return true;
       } catch (e) {
         if (isInvalidWdaSession(e)) throw e; // let withSession recover the session
-        return false;
+        if (wdaElementNotFound(e)) return false;
+        // A malformed selector is a caller error, not "absent": name it so it classifies as INVALID_SELECTOR.
+        if (wdaSelectorRejected(e)) throw new Error(`invalid selector: WDA rejected ${using}=${value} (${errorSummary(e)})`, { cause: e });
+        // Anything else (WDA down, a timed-out find, a 5xx, a cancelled call) is not an answer
+        // about the element, so it must not read as "not there".
+        throw e;
       }
     });
   }

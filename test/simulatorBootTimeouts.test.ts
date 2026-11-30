@@ -184,6 +184,15 @@ describe('qa_wait for:"simulator_booted"', () => {
     expect(fake.xcrun.some((a) => a[1] === 'bootstatus' && !a.includes('-b'))).toBe(true);
   });
 
+  it('timeoutMs:0 still checks once and reports a booted simulator as satisfied', async () => {
+    fake.release();
+    const sessionId = await newSession();
+    await sc('qa_ios', { sessionId, action: 'boot', device: UDID });
+    sim.resetBootTrackingForTests();
+    const res = await sc('qa_wait', { sessionId, for: 'simulator_booted', timeoutMs: 0 });
+    expect(res).toMatchObject({ satisfied: true });
+  });
+
   it('no simulator bound: NO_DEVICE pointing at qa_ios boot', async () => {
     const sessionId = await newSession();
     const res = await sc('qa_wait', { sessionId, for: 'simulator_booted', timeoutMs: 100 });

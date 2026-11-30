@@ -413,7 +413,8 @@ export class DirectDriver implements Driver {
           ],
           { timeoutMs: 30000 },
         );
-        if (!/^Error/m.test(r.stdout)) return;
+        // Android 7+ prints the `Error:` line on stderr, so both streams are checked.
+        if (!amStartError(`${r.stdout}\n${r.stderr}`)) return;
       } catch (e) {
         if (isAbortError(e)) throw e;
       }
@@ -450,7 +451,8 @@ export class DirectDriver implements Driver {
           ],
           { timeoutMs: 30000 },
         );
-        if (!/^Error/m.test(r.stdout)) return;
+        // Android 7+ prints the `Error:` line on stderr, so both streams are checked.
+        if (!amStartError(`${r.stdout}\n${r.stderr}`)) return;
       } catch (e) {
         if (isAbortError(e)) throw e;
       }
