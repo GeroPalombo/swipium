@@ -68,26 +68,26 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "vitest run",
-    "audit:prod": "npm audit --omit=dev --audit-level=moderate",
+    "audit:prod": "npm audit --omit=dev --audit-level=low",
     "release:check": "npm run typecheck && npm run lint && npm run format:check && npm test && npm run audit:prod && npm pack --dry-run",
     "prepack": "npm run build",
     "prepublishOnly": "npm run build",
     "inspector": "npm run build && npx @modelcontextprotocol/inspector node dist/index.js"
   },
   "dependencies": {
-    "@modelcontextprotocol/client": "^2.3.1",
-    "@modelcontextprotocol/server": "^2.3.1",
-    "fast-xml-parser": "^5.11.2",
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "fast-xml-parser": "^5.12.1",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/node": "^22.20.5",
-    "eslint": "^10.12.0",
-    "prettier": "^3.9.10",
+    "@types/node": "^22.20.7",
+    "eslint": "^10.16.0",
+    "prettier": "^3.10.1",
     "typescript": "~6.0.3",
-    "typescript-eslint": "^8.71.1",
-    "vitest": "^4.1.11"
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^4.1.12"
   }
 }
