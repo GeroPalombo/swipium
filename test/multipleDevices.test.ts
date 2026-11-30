@@ -39,7 +39,7 @@ vi.mock('../src/lib/simctl.js', async (orig) => ({
   simctlAvailable: vi.fn(async () => env.sims.length > 0),
   listSimulators: vi.fn(async () => env.sims),
 }));
-// getprop: emulator-N → qemu emulator, anything else → a physical phone; `emu avd name` → env.avdNames.
+// getprop: emulator-N > qemu emulator, anything else > a physical phone; `emu avd name` > env.avdNames.
 vi.mock('../src/lib/spawn.js', async (orig) => ({
   ...(await orig<typeof import('../src/lib/spawn.js')>()),
   run: vi.fn(async (_bin: string, args: string[]) => {
@@ -127,7 +127,7 @@ afterAll(async () => {
 describe('planTarget: several equally eligible devices and nothing chosen', () => {
   const base = { android: { online: [] as string[], avds: [] as string[] }, ios: { bootedSimulators: [], availableSimulators: [] } };
 
-  it('two online emulators → MULTIPLE_DEVICES naming both (serial + AVD name), SWIPIUM_DEVICE and device', () => {
+  it('two online emulators > MULTIPLE_DEVICES naming both (serial + AVD name), SWIPIUM_DEVICE and device', () => {
     const plan = planTarget({
       ...base,
       android: { online: ['emulator-5554', 'emulator-5556'], avds: [], avdNames: { 'emulator-5554': 'Pixel_7' } },
@@ -142,7 +142,7 @@ describe('planTarget: several equally eligible devices and nothing chosen', () =
     expect(plan.candidates?.map((c) => c.device)).toEqual(['emulator-5554', 'emulator-5556']);
   });
 
-  it('two booted simulators → MULTIPLE_DEVICES naming UDID and name', () => {
+  it('two booted simulators > MULTIPLE_DEVICES naming UDID and name', () => {
     const plan = planTarget({
       ...base,
       requestedPlatform: 'ios',
@@ -159,13 +159,13 @@ describe('planTarget: several equally eligible devices and nothing chosen', () =
     expect(plan.blocked?.detail).toContain(`${SIM_B.udid} (iPhone 15)`);
   });
 
-  it('exactly one emulator (a physical phone is not eligible) → that emulator', () => {
+  it('exactly one emulator (a physical phone is not eligible) > that emulator', () => {
     const plan = planTarget({ ...base, android: { online: ['emulator-5554', 'R58M123ABC'], avds: [] } });
     expect(plan.blocked).toBeUndefined();
     expect(plan.device).toBe('emulator-5554');
   });
 
-  it('a requested device (explicit, bound session or pin) among several → that device', () => {
+  it('a requested device (explicit, bound session or pin) among several > that device', () => {
     const plan = planTarget({
       ...base,
       requestedDevice: 'emulator-5556',
@@ -190,7 +190,7 @@ describe('planTarget: several equally eligible devices and nothing chosen', () =
 });
 
 describe('qa_test_this with two emulators online', () => {
-  it('nothing chosen → MULTIPLE_DEVICES listing both, nothing bound, re-call steps per device and SWIPIUM_DEVICE', async () => {
+  it('nothing chosen > MULTIPLE_DEVICES listing both, nothing bound, re-call steps per device and SWIPIUM_DEVICE', async () => {
     env.online = ['emulator-5554', 'emulator-5556'];
     env.avdNames = { 'emulator-5554': 'Pixel_7', 'emulator-5556': 'Pixel_9' };
     const r = await call('qa_test_this', { projectRoot: androidApp(), mode: 'plan', goal: 'smoke' });
@@ -213,14 +213,14 @@ describe('qa_test_this with two emulators online', () => {
     expect(sc(r).requiresConsent).toBeUndefined();
   });
 
-  it('explicit device → that device', async () => {
+  it('explicit device > that device', async () => {
     env.online = ['emulator-5554', 'emulator-5556'];
     const r = await call('qa_test_this', { projectRoot: androidApp(), mode: 'plan', goal: 'smoke', device: 'emulator-5556' });
     expect(r.isError).toBeFalsy();
     expect((sc(r).target as { device?: string }).device).toBe('emulator-5556');
   });
 
-  it('SWIPIUM_DEVICE pin → the pinned emulator', async () => {
+  it('SWIPIUM_DEVICE pin > the pinned emulator', async () => {
     env.online = ['emulator-5554', 'emulator-5556'];
     process.env.SWIPIUM_DEVICE = 'emulator-5556';
     const r = await call('qa_test_this', { projectRoot: androidApp(), mode: 'plan', goal: 'smoke' });
@@ -228,7 +228,7 @@ describe('qa_test_this with two emulators online', () => {
     expect((sc(r).target as { device?: string }).device).toBe('emulator-5556');
   });
 
-  it("a session already bound to one of them → the session's device", async () => {
+  it("a session already bound to one of them > the session's device", async () => {
     env.online = ['emulator-5554', 'emulator-5556'];
     const root = androidApp();
     const sessionId = sc(await call('qa_start_session', { projectRoot: root })).sessionId as string;
@@ -238,14 +238,14 @@ describe('qa_test_this with two emulators online', () => {
     expect((sc(r).target as { device?: string }).device).toBe('emulator-5556');
   });
 
-  it('exactly one emulator (plus a physical phone) → that emulator', async () => {
+  it('exactly one emulator (plus a physical phone) > that emulator', async () => {
     env.online = ['R58M123ABC', 'emulator-5554'];
     const r = await call('qa_test_this', { projectRoot: androidApp(), mode: 'plan', goal: 'smoke' });
     expect(r.isError).toBeFalsy();
     expect((sc(r).target as { device?: string }).device).toBe('emulator-5554');
   });
 
-  it('one Android emulator + one booted iOS simulator with platform:"android" → the emulator', async () => {
+  it('one Android emulator + one booted iOS simulator with platform:"android" > the emulator', async () => {
     env.online = ['emulator-5554'];
     env.sims = [SIM_A];
     const r = await call('qa_test_this', { projectRoot: androidApp(), mode: 'plan', goal: 'smoke', platform: 'android' });
@@ -255,7 +255,7 @@ describe('qa_test_this with two emulators online', () => {
 });
 
 describe('qa_test_feature bootstrap and qa_resolve_target use the same rule', () => {
-  it('qa_test_feature bootstrap with two emulators and no device → MULTIPLE_DEVICES', async () => {
+  it('qa_test_feature bootstrap with two emulators and no device > MULTIPLE_DEVICES', async () => {
     env.online = ['emulator-5554', 'emulator-5556'];
     const r = await bootstrapFeatureExecution({ server, sessions, projectRoot: androidApp(), feature: 'login', deferPrepare: true });
     expect(r.ok).toBe(false);
@@ -266,7 +266,7 @@ describe('qa_test_feature bootstrap and qa_resolve_target use the same rule', ()
     expect(text).not.toMatch(/avdmanager/);
   });
 
-  it('qa_test_feature bootstrap with a device → no MULTIPLE_DEVICES', async () => {
+  it('qa_test_feature bootstrap with a device > no MULTIPLE_DEVICES', async () => {
     env.online = ['emulator-5554', 'emulator-5556'];
     const r = await bootstrapFeatureExecution({
       server,
@@ -279,7 +279,7 @@ describe('qa_test_feature bootstrap and qa_resolve_target use the same rule', ()
     expect(JSON.stringify(r)).not.toContain('MULTIPLE_DEVICES');
   });
 
-  it('qa_resolve_target with two emulators → MULTIPLE_DEVICES with candidates', async () => {
+  it('qa_resolve_target with two emulators > MULTIPLE_DEVICES with candidates', async () => {
     env.online = ['emulator-5554', 'emulator-5556'];
     const r = await call('qa_resolve_target', { projectRoot: androidApp() });
     expect(sc(r).failureCode).toBe('MULTIPLE_DEVICES');
@@ -305,7 +305,7 @@ describe('a second session on one Android emulator (same server) is warned', () 
     return d;
   }
 
-  it('prepareAndroid onto an emulator another live session holds → warning in result and workarounds', async () => {
+  it('prepareAndroid onto an emulator another live session holds > warning in result and workarounds', async () => {
     env.online = ['emulator-5554'];
     const store = new SessionStore();
     const root = androidApp();
@@ -339,7 +339,7 @@ describe('a second session on one Android emulator (same server) is warned', () 
     expect(s.workarounds.join(' ')).not.toContain('also bound');
   });
 
-  it('qa_prepare_target bindOnly on an emulator another session holds → the same warning', async () => {
+  it('qa_prepare_target bindOnly on an emulator another session holds > the same warning', async () => {
     env.online = ['emulator-5554'];
     // resolveDevice honors the hermetic guard; adb is mocked here, so let it see the fake emulator.
     delete process.env.SWIPIUM_DISABLE_DEVICE_DISCOVERY;
