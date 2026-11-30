@@ -3,7 +3,7 @@
   "mcpName": "io.github.GeroPalombo/swipium",
   "version": "2.4.1",
   "private": false,
-  "description": "Swipium MCP server for mobile QA on local Android Emulators and iOS Simulators: autopilot tests, evidence capture, reports, app maps, and generated test suites.",
+  "description": "Mobile QA on local Android Emulators and iOS Simulators: autopilot tests, evidence, reports. An MCP server that also builds app maps and generated test suites.",
   "keywords": [
     "mcp",
     "model-context-protocol",
@@ -69,7 +69,7 @@
     "format:check": "prettier --check .",
     "test": "vitest run",
     "audit:prod": "npm audit --omit=dev --audit-level=low",
-    "release:check": "npm run typecheck && npm run lint && npm run format:check && npm test && npm run audit:prod && npm pack --dry-run",
+    "release:check": "npm run typecheck && npm run lint && npm run format:check && npm test && npm run audit:prod && npm pack --dry-run && node scripts/check-pack.mjs",
     "prepack": "npm run build",
     "prepublishOnly": "npm run build",
     "inspector": "npm run build && npx @modelcontextprotocol/inspector node dist/index.js"

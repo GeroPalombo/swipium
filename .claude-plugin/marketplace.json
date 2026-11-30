@@ -7,7 +7,18 @@
     {
       "name": "swipium",
       "source": "./plugin",
-      "description": "Mobile QA on local Android Emulators and iOS Simulators"
+      "description": "Mobile QA on local Android Emulators and iOS Simulators: autopilot tests, evidence, reports. The Swipium MCP server plus the swipium-qa skill.",
+      "category": "testing",
+      "keywords": [
+        "mcp",
+        "mobile-testing",
+        "qa-automation",
+        "android-emulator",
+        "ios-simulator",
+        "test-automation",
+        "react-native-testing",
+        "flutter-testing"
+      ]
     }
   ]
 }

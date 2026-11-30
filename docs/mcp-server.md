@@ -70,7 +70,8 @@ On a Node.js older than 22.12 the server and every subcommand print a warning on
 ## Client setup
 
 `swipium init <client>` prints the exact registration and changes nothing. Add `--apply` to
-perform it. After a successful apply it runs `swipium verify`. Options: `--scope local|user|project`
+perform it. After a successful apply it runs `swipium verify` (for Claude Code, only when it added
+a new registration, not when Claude already has the same one). Options: `--scope local|user|project`
 (default `local`) and `--cwd <app dir>` (default: the directory you run it from), as `--flag value`
 or `--flag=value`. An unknown option, a flag without its value, an extra argument, or a `--cwd`
 that doesn't exist or isn't a directory exits with status 2 and changes nothing, in a preview too
@@ -525,8 +526,8 @@ WebDriverAgent keeps running so the next server can reuse it; `qa_wda stop` stop
 swipium verify
 ```
 
-This starts a Swipium server over stdio, checks that every tool and prompt this version declares is
-listed, prints their names, count and schema hash, and calls `qa_doctor`. Every failed `qa_doctor`
+This starts a Swipium server over stdio, checks that every tool this version declares is listed
+(a missing prompt is only a warning), prints their names, count and schema hash, and calls `qa_doctor`. Every failed `qa_doctor`
 check is printed as `[fail] <name>: <detail> -> <fix>`. It prints `✅ verify OK`, `⚠ verify OK with
 warnings` (the environment isn't fully ready), or `❌ verify FAILED`, and exits with status 1 if the
 server doesn't start, a tool is missing, `qa_doctor` errors, or Node.js is older than 22.12.

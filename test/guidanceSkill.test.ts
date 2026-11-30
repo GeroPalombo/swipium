@@ -287,10 +287,11 @@ describe('registry + plugin manifests', () => {
     expect(market.plugins).toContainEqual(expect.objectContaining({ name: 'swipium', source: './plugin' }));
   });
 
-  it('the Claude Code plugin registers the server via npx and never pre-approves consent', () => {
-    expect(json('plugin/.claude-plugin/plugin.json').name).toBe('swipium');
+  it('the Claude Code plugin registers the server via npx, pinned to its own version, and never pre-approves consent', () => {
+    const plugin = json('plugin/.claude-plugin/plugin.json') as { name: string; version: string };
+    expect(plugin.name).toBe('swipium');
     const mcp = json('plugin/.mcp.json') as { mcpServers: { swipium: { command: string; args: string[]; env: Record<string, string> } } };
-    expect(mcp.mcpServers.swipium).toMatchObject({ command: 'npx', args: ['-y', 'swipium'] });
+    expect(mcp.mcpServers.swipium).toMatchObject({ command: 'npx', args: ['-y', `swipium@${plugin.version}`] });
     expect(mcp.mcpServers.swipium.env.SWIPIUM_MAX_WAIT_MS).toBe('110000');
     expect(JSON.stringify(mcp)).not.toContain('SWIPIUM_CONSENT_PREAPPROVE');
   });
