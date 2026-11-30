@@ -22,6 +22,7 @@ import { METRO_PORT, isProjectAndroidApp, metroReadiness, reverseSet, wrongProje
 import {
   resolveDevice,
   bindDevice,
+  sharedDeviceWarning,
   verifiedEmulatorSerials,
   onlineSerialForAvd,
   sessionAvdFor,
@@ -341,6 +342,9 @@ export function registerPrepareTarget(server: McpServer, sessions: SessionStore)
       // ---- FAST PATHS (synchronous) when no long op (no boot, no install) ----
       if (!needBoot && res.effective) {
         const serial = res.effective;
+        // Same-server warning when another live session is already on this emulator (as on iOS).
+        const sharedNote = sharedDeviceWarning(sessions.list(), session, serial, 'emulator');
+        if (sharedNote) sessions.addWorkaround(session, sharedNote.trim());
         const driver = bindDevice(session, serial); // bind now (also fixes device:null across tools)
         if (avdSerial)
           sessions.recordMutation(session, {
@@ -367,7 +371,7 @@ export function registerPrepareTarget(server: McpServer, sessions: SessionStore)
           sessions.persist(session);
           return qaOk(
             { device: serial, bound: true, metro: rd },
-            `Bound ${serial}.${rnDebug ? ` Metro: serving=${rd.serving} reverse=${rd.reverseSet} ready=${rd.ready}.` : ''} (bindOnly, no install/launch)`,
+            `Bound ${serial}.${rnDebug ? ` Metro: serving=${rd.serving} reverse=${rd.reverseSet} ready=${rd.ready}.` : ''} (bindOnly, no install/launch)${sharedNote}`,
           );
         }
         const installed = await driver.isInstalled(resolvedAppId!);
@@ -476,7 +480,7 @@ export function registerPrepareTarget(server: McpServer, sessions: SessionStore)
             },
             appError
               ? `⚠️ ${resolvedAppId} on ${serial} launched, but ${launchErrorText(appError)}: recorded as an app finding, not ready to test.`
-              : `${launchedOk ? '✅' : '⚠️'} ${resolvedAppId} on ${serial} (already present); foreground=${foreground}.`,
+              : `${launchedOk ? '✅' : '⚠️'} ${resolvedAppId} on ${serial} (already present); foreground=${foreground}.${sharedNote}`,
           );
         }
         // install needed > JOB
