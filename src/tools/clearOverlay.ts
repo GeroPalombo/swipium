@@ -111,7 +111,7 @@ export function registerClearOverlay(server: McpServer, sessions: SessionStore):
           retrySafe: false,
           failureCode: 'BACKEND_UNSUPPORTED',
           nextSteps: [
-            'Attach WebDriverAgent with qa_wda for structured interaction, or dismiss the overlay with qa_visual (mode:"find_text", tap:true).',
+            'Start WebDriverAgent with qa_wda setup, then qa_wda attach, for structured interaction, or dismiss the overlay with qa_visual (mode:"find_text", tap:true).',
           ],
         });
       }

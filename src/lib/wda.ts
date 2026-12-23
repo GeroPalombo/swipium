@@ -436,6 +436,13 @@ export function discoverAppiumWdaProjects(
   return found;
 }
 
+/** The shell command that installs WebDriverAgent where discoverAppiumWdaProjects looks
+ *  (`~/.appium`): Appium's xcuitest driver bundles it. The driver is installed with the Appium CLI,
+ *  so that comes first when it is missing. Swipium uses the WebDriverAgent project, not Appium. */
+export function wdaInstallCommand(hasAppiumCli = false): string {
+  return `${hasAppiumCli ? '' : 'npm install -g appium && '}appium driver install xcuitest`;
+}
+
 /** Project-local WDA candidates PLUS the user-installed Appium WebDriverAgent that qa_wda
  *  setup/build/start auto-use, so doctor/status report the same discovery result setup acts on. */
 export function discoverWdaProjectsWithAppium(root: string, extraCandidates: string[] = []): WdaProjectDiscovery {

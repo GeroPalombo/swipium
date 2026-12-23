@@ -8,6 +8,7 @@ import { isAbortError, runWithSignal } from '../lib/abortScope.js';
 import { consumeConsent, isOperatorPreapproved, requireConsent } from '../consent/consent.js';
 import { sensitiveRefusal } from '../lib/sensitive.js';
 import { childEnv, run } from '../lib/spawn.js';
+import { which } from '../lib/android.js';
 import { failCrashedJob } from '../orchestration/jobCrash.js';
 import { ensureGitignored } from '../lib/gitignore.js';
 import {
@@ -21,6 +22,7 @@ import {
   managedWdaBuildArgs,
   managedWdaStartArgs,
   waitForWdaReady,
+  wdaInstallCommand,
   wdaSessionUdidMismatch,
   xcodeAvailable,
   isLoopbackWdaUrl,
@@ -543,7 +545,9 @@ export function registerWda(server: McpServer, sessions: SessionStore): void {
             changedState: false,
             retrySafe: true,
             failureCode: 'NO_DEVICE',
-            nextSteps: ['Boot/select a simulator with qa_ios boot, or pass device explicitly.'],
+            nextSteps: [
+              `Pass device: qa_wda { sessionId, action:"${action}", device:"<simulator UDID or name>" } (qa_ios { sessionId, action:"list" } lists them), or boot one with qa_ios boot.`,
+            ],
           });
         }
         // W1: a previous build-for-testing left an .xctestrun under derivedDataPath, so
@@ -709,7 +713,8 @@ export function registerWda(server: McpServer, sessions: SessionStore): void {
               retrySafe: true,
               failureCode: 'NO_ARTIFACT',
               nextSteps: [
-                "Pass wdaProjectPath, for example path/to/WebDriverAgent.xcodeproj, or install Appium's WebDriverAgent (appium driver install xcuitest) so it is auto-discovered under ~/.appium.",
+                `WebDriverAgent is not installed. Ask the user to run \`${wdaInstallCommand(await which('appium'))}\` in a terminal (installs it under ~/.appium, where qa_wda finds it), then retry.`,
+                'Or pass wdaProjectPath, for example path/to/WebDriverAgent.xcodeproj.',
               ],
             },
             { xcode, wdaProjectPath: projectPath ?? null, wdaProjectSource },

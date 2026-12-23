@@ -48,7 +48,13 @@ Setup and verification shortcuts (prefer these over raw adb or simctl): qa_app_c
 
 ## iOS without WebDriverAgent
 
-An iOS Simulator without WebDriverAgent is visual-only (BACKEND_UNSUPPORTED from qa_snapshot/qa_act): use qa_screenshot + qa_visual, or set WebDriverAgent up in one call with qa_wda {action:"setup"} (reuses, builds if needed, and starts it).
+An iOS Simulator without WebDriverAgent is visual-only (BACKEND_UNSUPPORTED from qa_snapshot/qa_act): use qa_screenshot + qa_visual, or set WebDriverAgent up in the session you are using (qa_start_session returns a sessionId if you have none):
+
+1. `qa_ios {sessionId, action:"list"}` lists the simulators and their UDIDs.
+2. `qa_wda {sessionId, action:"setup", device:"<simulator UDID>"}` reuses a running one, else builds if needed and starts it (consent-gated). Poll qa_job_status when it returns a jobId.
+3. `qa_wda {sessionId, action:"attach", device:"<simulator UDID>"}`, then continue with the same sessionId.
+
+If setup returns NO_ARTIFACT, WebDriverAgent is not installed: ask the user to run `npm install -g appium && appium driver install xcuitest` in a terminal, then call setup again. Swipium uses the WebDriverAgent that ships with Appium's driver, not Appium itself.
 
 ## Making the run durable
 

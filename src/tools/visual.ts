@@ -207,7 +207,9 @@ async function tapFoundPoint(
           changedState: false,
           retrySafe: true,
           failureCode: 'BACKEND_UNSUPPORTED',
-          nextSteps: ['Attach WebDriverAgent with qa_wda, then tap the returned devicePoint via qa_act { action:"tap", target:{ x, y } }.'],
+          nextSteps: [
+            'Start WebDriverAgent with qa_wda setup, then qa_wda attach, and tap the returned devicePoint via qa_act { action:"tap", target:{ x, y } }.',
+          ],
         },
         foundPayload,
       ),
@@ -221,7 +223,7 @@ async function tapFoundPoint(
         retrySafe: true,
         failureCode: 'BACKEND_UNSUPPORTED',
         nextSteps: [
-          'Attach WebDriverAgent with qa_wda, then tap the returned devicePoint via qa_act { action:"tap", target:{ x, y } }.',
+          'Start WebDriverAgent with qa_wda setup, then qa_wda attach, and tap the returned devicePoint via qa_act { action:"tap", target:{ x, y } }.',
           "Or install Meta's idb (`brew tap facebook/fb && brew install idb-companion`, then `pipx install fb-idb`) so qa_visual can tap here.",
         ],
       },

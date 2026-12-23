@@ -88,7 +88,7 @@ export function registerSnapshot(server: McpServer, sessions: SessionStore): voi
             retrySafe: false,
             failureCode: 'BACKEND_UNSUPPORTED',
             nextSteps: [
-              'Attach WebDriverAgent with qa_wda for a structured UI tree. Without WDA, use qa_screenshot + qa_visual mode:"assert".',
+              'Start WebDriverAgent with qa_wda setup, then qa_wda attach, for a structured UI tree. Without WDA, use qa_screenshot + qa_visual mode:"assert".',
             ],
           });
         }
