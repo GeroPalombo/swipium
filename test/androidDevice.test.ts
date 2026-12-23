@@ -2,7 +2,7 @@
 // on-device filtered foregroundOwner, one-shell orientation + cached density and the
 // simulator reusing known PNG dims. Hermetic: adb/simctl are mocked.
 
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type Reply = { code: number; stdout: string; stderr: string; timedOut: boolean };
 const state: { calls: string[][]; reply: (args: string[]) => Reply | undefined; shots: number } = {
@@ -114,30 +114,53 @@ describe('DirectDriver.launchApp', () => {
 });
 
 describe('waitForForeground', () => {
-  it('returns as soon as the package owns the foreground', async () => {
-    const seq = ['com.android.launcher/.Home', 'com.example.app/.Main'];
-    const d = { foregroundOwner: vi.fn(async () => seq.shift() ?? 'com.example.app/.Main') };
+  // Fake timers and Date: a real setTimeout can fire up to 1 ms early by Date.now(), which adds a
+  // poll right at the cap. With a controlled clock every read happens at an exact time.
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  /** A driver that answers from `owners` (the last one repeats) and records when each read happened. */
+  const fakeOwner = (...owners: string[]) => {
     const t0 = Date.now();
-    expect(await waitForForeground(d, 'com.example.app', 2500)).toBe('com.example.app/.Main');
-    expect(d.foregroundOwner).toHaveBeenCalledTimes(2);
-    expect(Date.now() - t0).toBeLessThan(1000);
+    const readsAt: number[] = [];
+    return {
+      readsAt,
+      elapsed: () => Date.now() - t0,
+      foregroundOwner: async () => {
+        readsAt.push(Date.now() - t0);
+        return owners[Math.min(readsAt.length, owners.length) - 1];
+      },
+    };
+  };
+  const settle = async <T>(p: Promise<T>): Promise<T> => {
+    await vi.runAllTimersAsync();
+    return p;
+  };
+
+  it('returns as soon as the package owns the foreground', async () => {
+    const d = fakeOwner('com.android.launcher/.Home', 'com.example.app/.Main');
+    expect(await settle(waitForForeground(d, 'com.example.app', 2500))).toBe('com.example.app/.Main');
+    expect(d.readsAt).toEqual([0, 250]);
+    expect(d.elapsed()).toBe(250);
   });
   it('gives up at the cap and returns the last owner seen', async () => {
-    const d = { foregroundOwner: vi.fn(async () => 'com.other/.X') };
-    expect(await waitForForeground(d, 'com.example.app', 300)).toBe('com.other/.X');
-    expect(d.foregroundOwner.mock.calls.length).toBeGreaterThanOrEqual(2);
+    const d = fakeOwner('com.other/.X');
+    expect(await settle(waitForForeground(d, 'com.example.app', 300))).toBe('com.other/.X');
+    expect(d.readsAt).toEqual([0, 250, 300]);
+    expect(d.elapsed()).toBe(300);
   });
   it('prepare paths re-check once ~1 s later, so an early crash is still reported', async () => {
-    const seq = ['com.example.app/.Main', 'com.android.launcher/.Home'];
-    const d = { foregroundOwner: vi.fn(async () => seq.shift() ?? 'com.android.launcher/.Home') };
-    const t0 = Date.now();
-    expect(await waitForLaunch(d, 'com.example.app', 2500)).toBe('com.android.launcher/.Home');
-    expect(d.foregroundOwner).toHaveBeenCalledTimes(2);
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(900);
+    const d = fakeOwner('com.example.app/.Main', 'com.android.launcher/.Home');
+    expect(await settle(waitForLaunch(d, 'com.example.app', 2500))).toBe('com.android.launcher/.Home');
+    expect(d.readsAt).toEqual([0, 1000]);
     // never came up: no re-check
-    const never = { foregroundOwner: vi.fn(async () => 'com.other/.X') };
-    await waitForLaunch(never, 'com.example.app', 300);
-    expect(never.foregroundOwner.mock.calls.length).toBeLessThanOrEqual(3);
+    const never = fakeOwner('com.other/.X');
+    expect(await settle(waitForLaunch(never, 'com.example.app', 300))).toBe('com.other/.X');
+    expect(never.readsAt).toEqual([0, 250, 300]);
+    expect(never.elapsed()).toBe(300);
   });
 });
 
