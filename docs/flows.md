@@ -228,14 +228,14 @@ steps:
 ### Rules for the flow
 
 - It starts with `assertVisible` or `waitForVisible` (after any `prepareTarget`, `restartApp`, or similar). If that check fails, the run is `inconclusive`, not a bug.
-- It ends with `assertVisible` or `waitForVisible` after the last action. `assertNotVisible` and `assertVisual` are allowed, but don't count as that check.
+- It ends with `assertVisible` or `waitForVisible` after the last action. That text must not be on the first screen already, and must not be text the flow types. `assertNotVisible` and `assertVisual` are allowed, but don't count as that check.
 - A failing `tap` or `inputText` is `inconclusive`. If the missing button is the bug, put an `assertVisible` for it before the `tap`.
 - Secrets go in `${VAR}`. A literal secret is refused. `@eN` refs and OCR steps are refused too.
 - The flow, its images, `reset`, the platform, and the app id are frozen by the first run. Another `flowYaml` with a `proofId` is `INVALID_ARGUMENT`.
 
 ### Reset
 
-`reset` applies before every repetition. `none` (default) only relaunches the app. `clear_data` deletes the app's data: `pm clear` on Android, uninstall and install of the same `.app` on a simulator. Swipium copies and checks the `.app` before it uninstalls anything. The iOS Keychain can survive a reinstall; if the app then opens already logged in, the run is `inconclusive`, and logging out in `teardown` solves it. `clear_data` is refused for React Native and Expo debug builds, because it can lose the JS bundle connection.
+`reset` applies before every repetition. `none` (default) only relaunches the app. `clear_data` deletes the app's data: `pm clear` on Android, uninstall and install of the same `.app` on a simulator. Swipium copies and checks the `.app` before it uninstalls anything. The iOS Keychain can survive a reinstall; if the app then opens already logged in, the run is `inconclusive`, and logging out in `teardown` solves it. On a React Native debug build, `clear_data` needs this project's Metro serving and the app open and connected to it, because the app downloads its code again after the wipe. It is refused for Expo development builds, which would open the dev launcher instead of the app: use `reset:"none"` there and log out in `teardown`. The saved flow and `reset` cannot change later.
 
 One consent (`flow_proof_run`) covers the whole phase: restarts, data deletion, repetitions, and the flow's mutating steps.
 
