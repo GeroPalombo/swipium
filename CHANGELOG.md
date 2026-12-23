@@ -49,6 +49,7 @@ How to write the flow, and every state: [Fix check](docs/flows.md#fix-check).
 - A stuck login is never recorded as `fail`, because Swipium can't tell a broken button from a backend that is down. The report says what to check by hand.
 - An onboarding control that does nothing, or reaching the step or time cap, is `blocked` and required. A screen that waits for an answer Swipium doesn't have is `blocked`, not required.
 - A run that stops at a sign-up form Swipium may not fill in is CAUTION, not SHIP.
+- `qa_first_run` uses `SWIPIUM_TEST_EMAIL` and `SWIPIUM_TEST_PASSWORD` from the server env in any session. Before, only `qa_test_this` read them, although `qa_first_run` told you to set them. A fixture that declares the account wins.
 - A two-step login (email, then password) counts as one login. A password is typed only into its own field, and no second login is attempted after the first.
 - Signed-in screens such as "Welcome back", "My tasks" or "Inbox / Next meeting" are no longer taken for onboarding, nor "Balance $120.50" for a paywall.
 - `qa_mobile_audit` counts a test account as created only when the app got past the form.

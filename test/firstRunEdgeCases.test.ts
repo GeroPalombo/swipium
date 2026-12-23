@@ -1,7 +1,7 @@
 // Logins that look fine and are not, and healthy apps that look broken: what runFirstRun says about
 // them, on Android and on a WDA-shaped driver.
 
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,6 +15,7 @@ const { SessionStore } = await import('../src/session/store.js');
 const { registerFirstRun } = await import('../src/tools/firstRun.js');
 const { runFirstRun } = await import('../src/firstRun/firstRunRunner.js');
 type TestNote = import('../src/session/store.js').TestNote;
+type Session = import('../src/session/store.js').Session;
 
 const roots: string[] = [fakeHome];
 afterAll(() => {
@@ -270,4 +271,40 @@ it('qa_first_run stays near SWIPIUM_MAX_WAIT_MS unless the caller sets maxDurati
   } finally {
     delete process.env.SWIPIUM_MAX_WAIT_MS;
   }
+});
+
+describe('qa_first_run and the test account in the server env', () => {
+  type Handler = (a: Record<string, unknown>) => Promise<{ structuredContent?: Record<string, unknown> }>;
+  afterEach(() => void vi.unstubAllEnvs());
+  const run = async (fixtures: Session['fixtures'] = []) => {
+    vi.stubEnv('SWIPIUM_TEST_EMAIL', EMAIL);
+    vi.stubEnv('SWIPIUM_TEST_PASSWORD', PASSWORD);
+    let handler!: Handler;
+    const app = new SeededApp({});
+    const root = mkdtempSync(join(tmpdir(), 'swipium-fr-edges-'));
+    roots.push(root);
+    const sessions = new SessionStore();
+    const session = sessions.create(root);
+    session.appId = APP_ID;
+    session.driver = app;
+    session.device = 'emulator-5554';
+    session.fixtures = fixtures;
+    registerFirstRun({ registerTool: (_n: string, _c: unknown, h: Handler) => (handler = h) } as never, sessions);
+    const { value } = await onFakeTime(() => handler({ sessionId: session.id, mode: 'continue', until: 'until_home' }));
+    return { app, session, value };
+  };
+  it('logs in with it in a session that never ran qa_test_this', async () => {
+    const { app, session, value } = await run();
+    expect(app.submissions).toHaveLength(1);
+    expect(session.notes.find((n) => n.workflow === 'login')).toMatchObject({ outcome: 'pass' });
+    expect(session.secrets.has(PASSWORD)).toBe(true);
+    expect(JSON.stringify(value)).not.toContain(PASSWORD);
+  });
+  it('leaves the account to a fixture that declares it', async () => {
+    const { session } = await run([
+      { name: 'account', fields: { email: { value: 'fixture@example.test' }, password: { value: 'fx-pass-1', secret: true } } },
+    ]);
+    expect(session.inputValues.get('SWIPIUM_TEST_EMAIL')).toBeUndefined();
+    expect(session.inputs).toEqual([]);
+  });
 });

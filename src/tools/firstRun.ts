@@ -15,6 +15,7 @@ import { blockedDeviceResult, getDriver } from '../session/attach.js';
 import { planFirstRun } from '../firstRun/firstRunPlanner.js';
 import { observeScreen, resolveFirstRunPolicy, runFirstRun, type FirstRunMode } from '../firstRun/firstRunRunner.js';
 import { maxWaitMs } from './jobs.js';
+import { seedEnvCredentials } from '../orchestration/testThis/sessionIntent.js';
 import type { SessionStore } from '../session/store.js';
 
 function needsInputPayload(kind: string, reason: string): NeedsInputPayload {
@@ -66,6 +67,10 @@ export function registerFirstRun(server: McpServer, sessions: SessionStore): voi
             ],
           })
         );
+
+      // The test account in the server env, as qa_test_this uses it. A fixture that declares the account wins.
+      const accountFixture = session.fixtures.some((f) => Object.keys(f.fields ?? {}).some((k) => /mail|user|pass/i.test(k)));
+      if (!accountFixture) seedEnvCredentials(sessions, session);
 
       // ---- mode:"plan": read-only (merged twin, 1.5.0). ----
       if (effectiveMode === 'plan') {
