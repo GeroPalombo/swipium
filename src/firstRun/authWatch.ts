@@ -2,10 +2,10 @@
 // button: is the same form still up, is the app still loading, did it refuse the data. PURE: they
 // read an observed screen, never the device.
 
-import type { RawNode } from '../snapshot/parse.js';
+import { subtreeLabel, type RawNode } from '../snapshot/parse.js';
 import type { SnapshotElement } from '../drivers/Driver.js';
 import { classifyCurrentScreen, requiredInputsFor } from './classifyScreen.js';
-import type { AuthIntent } from './authStateMachine.js';
+import { isSubmitLabel, SIGN_IN_LINK_EXACT, type AuthIntent } from './authStateMachine.js';
 import type { InputRequirement, ScreenPurpose } from './types.js';
 
 /** What the helpers need of an observation. */
@@ -128,10 +128,20 @@ export function hasBusyIndicator(s: WatchedScreen): boolean {
   return (s.nodes ?? []).some((n) => BUSY_CLS.test(n.cls) || n.attrs.indeterminate === 'true' || BUSY_TEXT.test(n.text || n.desc));
 }
 
-/** A blank tree, or a spinner with hardly anything else. */
+const CANVAS_CLS = /WebView|SurfaceView|TextureView/i;
+
+/** Nothing readable, but a web view or a canvas draws the screen: it may show anything. */
+export function isUnreadableCanvas(s: WatchedScreen): boolean {
+  return !s.elements.some((e) => e.clickable || (e.text || e.label || '').trim()) && (s.nodes ?? []).some((n) => CANVAS_CLS.test(n.cls));
+}
+
+/** A blank tree, a few words with nothing to act on (a splash, "Preparing your workspace"), or a
+ *  spinner with hardly anything else. */
 export function isLoadingScreen(s: WatchedScreen): boolean {
   if (s.dumpFailed) return false;
   if (!s.elements.some((e) => e.clickable || (e.text || e.label || '').trim())) return true;
+  if (!s.elements.some((e) => e.clickable || e.role === 'scrollable') && s.elements.length <= 3)
+    return hasBusyIndicator(s) || !REACHED.has(classifyCurrentScreen(s).purpose);
   if (!hasBusyIndicator(s) || s.elements.filter((e) => e.clickable).length > 2) return false;
   return !REACHED.has(classifyCurrentScreen(s).purpose);
 }
@@ -156,4 +166,43 @@ export function showsRejection(text: string, sub: AuthSubmission): boolean {
 /** Copy that was not there before the submit and says the app failed. */
 export function showsFailure(text: string, sub: AuthSubmission): boolean {
   return newMatch(BROKEN, text, sub.text);
+}
+
+/** The form's submit button when it is greyed out. React Native and iOS report it as not clickable,
+ *  so it is looked up in the raw tree. */
+export function disabledSubmit(s: WatchedScreen, intent: AuthIntent): RawNode | undefined {
+  const all = s.nodes ?? [];
+  return all.find((n) => !n.enabled && isSubmitLabel(subtreeLabel(n, all).trim(), intent));
+}
+
+const ACK_LABEL = /^(?:ok|okay|got it|close|dismiss|aceptar|cerrar|entendido|fermer|schlie\u00dfen|fechar)$/i;
+
+/** A message over the app: a few words, no field, at most two controls. */
+function isMessage(s: WatchedScreen): boolean {
+  if (requiredInputsFor(s.elements).length) return false;
+  const controls = s.elements.filter((e) => e.clickable).length;
+  return controls > 0 && controls <= 2 && s.elements.length <= 5;
+}
+
+/** The only control of a message, when it just closes it (what iosAlertCancel is for iOS alerts). */
+export function messageAck(s: WatchedScreen): SnapshotElement | undefined {
+  if (!isMessage(s)) return undefined;
+  const controls = s.elements.filter((e) => e.clickable);
+  return controls.length === 1 && ACK_LABEL.test((controls[0].text || controls[0].label || '').trim()) ? controls[0] : undefined;
+}
+
+/** A message that says the app failed, whatever other words it has ("Could not load your profile"
+ *  reads as a home). */
+export function isFailureMessage(s: WatchedScreen, sub: AuthSubmission): boolean {
+  return isMessage(s) && showsFailure(s.visibleText, sub);
+}
+
+/** After a login: is this the way in again (a form sent earlier, a password field, a plain "Sign in"
+ *  control)? "Sign in to Google Calendar" or an email field of a signed-in screen is not. */
+export function isSignInAgain(s: WatchedScreen, sent: AuthSubmission[]): boolean {
+  return (
+    requiredInputsFor(s.elements).some(isSecret) ||
+    sent.some((f) => stillOnForm(s, f)) ||
+    s.elements.some((e) => SIGN_IN_LINK_EXACT.test(e.label || e.text || ''))
+  );
 }

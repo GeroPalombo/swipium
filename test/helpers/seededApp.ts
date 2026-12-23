@@ -4,6 +4,7 @@
 // (Not a test file: vitest only collects *.test.ts.)
 
 import { vi } from 'vitest';
+import { encodePngRgb } from '../../src/lib/png.js';
 import { dump, FakeDriver, type NodeSpec } from '../actFixFake.js';
 
 export const APP_ID = 'com.example.app';
@@ -54,12 +55,28 @@ export interface SeededOptions {
   autoSubmit?: boolean;
   /** What the fields hold before anyone types. */
   prefill?: { email: string; password: string };
+  /** The login button is greyed out, and not clickable then (React Native, iOS). `ms`: until the
+   *  form has been complete for this long (an async check); without it, for good. */
+  greyed?: { ms?: number };
+  /** Other controls on the login form. */
+  extras?: NodeSpec[];
+  /** After the submit: a dialog with this text over the form, closed with its only button. */
+  failDialog?: { text: string; button?: string };
+  /** The password step of a two-step login goes back to the email step. */
+  bounceToEmail?: boolean;
+  /** Once the email is in, an optional field without an id appears above the password. */
+  extraFieldAfterEmail?: boolean;
+  /** Every onboarding page has the same tree (the tips are pictures). */
+  picturePages?: boolean;
+  /** A two-step field shows the wait as text only, forever: no spinner, no control. */
+  stuckText?: string;
 }
 
 const F = {
   email: [40, 300, 1040, 400] as Rect,
   password: [40, 440, 1040, 540] as Rect,
   submit: [40, 600, 1040, 700] as Rect,
+  moved: [40, 720, 1040, 820] as Rect,
   action: [40, 900, 1040, 1000] as Rect,
   back: [40, 1100, 1040, 1200] as Rect,
 };
@@ -126,6 +143,14 @@ export class SeededApp extends FakeDriver {
     this.pending = { at: Date.now() + ms, run };
   }
 
+  private filledAt?: number;
+  private get greyedOut() {
+    if (!this.o.greyed) return false;
+    const full = this.values.email && this.values.password;
+    if (full) this.filledAt ??= Date.now();
+    return !full || this.o.greyed.ms === undefined || Date.now() - this.filledAt! < this.o.greyed.ms;
+  }
+
   private field(kind: 'email' | 'password', hint: string): NodeSpec {
     const v = this.values[kind];
     const secure = kind === 'password';
@@ -138,8 +163,13 @@ export class SeededApp extends FakeDriver {
     };
   }
 
+  private passwordNode(): NodeSpec {
+    const n = this.field('password', 'Password');
+    return this.o.extraFieldAfterEmail && this.values.email ? { ...n, bounds: F.moved } : n;
+  }
+
   private nodes(): NodeSpec[] {
-    if (this.dialog) return [label(this.dialog, 800), { text: 'OK', bounds: F.action }];
+    if (this.dialog) return [label(this.dialog, 800), { text: this.o.failDialog?.button ?? 'OK', bounds: F.action }];
     switch (this.screen) {
       case 'login':
       case 'signup': {
@@ -147,8 +177,16 @@ export class SeededApp extends FakeDriver {
         return [
           label(signup ? 'Create account' : 'Log in', 100),
           ...(this.step !== 'password' ? [this.field('email', 'Email')] : []),
-          ...(this.step !== 'email' ? [this.field('password', 'Password')] : []),
-          { text: signup ? 'Create account' : this.step === 'email' ? 'Continue' : 'Log in', bounds: F.submit },
+          ...(this.o.extraFieldAfterEmail && this.values.email
+            ? [{ cls: 'android.widget.EditText', text: 'Workspace', bounds: F.password }]
+            : []),
+          ...(this.step !== 'email' ? [this.passwordNode()] : []),
+          {
+            text: signup ? 'Create account' : this.step === 'email' ? 'Continue' : 'Log in',
+            bounds: F.submit,
+            ...(this.greyedOut ? { clickable: false, disabled: true } : {}),
+          },
+          ...(this.o.extras ?? []),
           ...(this.error ? [label(this.error, 720)] : []),
           ...(this.pending || this.spinning ? [progress] : []),
         ];
@@ -156,7 +194,7 @@ export class SeededApp extends FakeDriver {
       case 'loading':
         return [progress];
       case 'splash':
-        return [label('Example', 900)];
+        return [label(this.o.stuckText ?? 'Example', 900)];
       case 'otp':
         return [
           label('Enter the code we sent you', 100),
@@ -164,7 +202,10 @@ export class SeededApp extends FakeDriver {
           { text: 'Verify', bounds: F.submit },
         ];
       case 'onboarding':
-        return [label(`Tip ${this.page + 1}: get more done`, 100), { text: 'Next', bounds: F.submit }];
+        return [
+          label(this.o.picturePages ? 'Get more done' : `Tip ${this.page + 1}: get more done`, 100),
+          { text: 'Next', bounds: F.submit },
+        ];
       case 'home':
         return this.o.home === 'welcome'
           ? [label('Welcome back', 100), { text: 'Details', bounds: F.action }, { text: 'Log out', bounds: F.back }]
@@ -239,6 +280,13 @@ export class SeededApp extends FakeDriver {
       });
     };
     if (mode === 'dead') return;
+    if (this.o.bounceToEmail) {
+      this.step = 'email';
+      this.values = { email: '', password: '' };
+      return;
+    }
+    if (this.o.failDialog) return answer(() => (this.dialog = this.o.failDialog!.text));
+    if (this.o.stuckText) return void (this.screen = 'splash');
     if (mode === 'spinner') this.spinning = true;
     else if (mode === 'spinner_page') this.screen = 'loading';
     else if (mode === 'crash') answer(() => this.crash());
@@ -271,10 +319,13 @@ export class SeededApp extends FakeDriver {
       return;
     }
     if (this.screen === 'login' || this.screen === 'signup') {
+      const pw = this.passwordNode().bounds;
       if (inside(F.email, x, y) && this.step !== 'password') this.focused = 'email';
-      else if (inside(F.password, x, y) && this.step !== 'email') this.focused = 'password';
+      else if (pw !== F.password && inside(F.password, x, y)) this.focused = undefined;
+      else if (inside(pw, x, y) && this.step !== 'email') this.focused = 'password';
       else {
-        if (inside(F.submit, x, y)) this.submit();
+        if (inside(F.submit, x, y) && !this.greyedOut) this.submit();
+        else if (this.o.extras?.some((e) => e.clickable !== false && inside(e.bounds, x, y))) this.screen = 'custom';
         return;
       }
       this.ime = true;
@@ -294,7 +345,9 @@ export class SeededApp extends FakeDriver {
       this.values[this.focused] += text;
       if (this.o.autoSubmit && this.focused === 'password') {
         this.ime = false;
-        this.enter();
+        if (!this.o.loginMs) return this.enter();
+        this.screen = 'loading';
+        this.later(this.o.loginMs, () => this.enter());
       }
     }
   }
@@ -335,6 +388,8 @@ export class SeededApp extends FakeDriver {
   override async screenshot() {
     this.shots++;
     if (/password="true"/.test(this.render())) this.secureShots++;
+    if (this.o.picturePages)
+      return encodePngRgb(20, 20, new Uint8Array(1200).fill(this.screen === 'onboarding' ? 40 * (this.page % 6) : 255));
     return Buffer.from('not-a-real-png');
   }
 }

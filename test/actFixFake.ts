@@ -20,6 +20,7 @@ export interface NodeSpec {
   id?: string;
   bounds: Rect;
   clickable?: boolean;
+  disabled?: boolean;
   extra?: string; // raw extra attributes, e.g. checkable="true" checked="false"
 }
 
@@ -31,7 +32,7 @@ export function dump(nodes: NodeSpec[], pkg = 'com.example.app', rotation = 0): 
       (n) =>
         `<node class="${n.cls ?? 'android.widget.Button'}" package="${pkg}" text="${esc(n.text ?? '')}" resource-id="${n.id ?? ''}" ` +
         `content-desc="${esc(n.desc ?? '')}" checked="false" selected="false" bounds="[${n.bounds[0]},${n.bounds[1]}][${n.bounds[2]},${n.bounds[3]}]" ` +
-        `clickable="${n.clickable ?? true}" enabled="true" ${n.extra ?? ''}/>`,
+        `clickable="${n.clickable ?? true}" enabled="${!n.disabled}" ${n.extra ?? ''}/>`,
     )
     .join('');
   const [w, h] = rotation % 2 ? [1920, 1080] : [1080, 1920];
