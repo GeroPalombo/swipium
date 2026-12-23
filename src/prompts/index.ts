@@ -122,7 +122,9 @@ export function registerPrompts(server: McpServer): void {
           `or one qa_flow_run {sessionId, flowYaml} for the known steps. At the failure call qa_check_health {sessionId}, ` +
           `then record qa_note {sessionId, workflow, outcome:"fail", category:"app_bug", reason}: a pass/fail note takes its own checkpoint screenshot ` +
           `(outside the screenshot budget), so no separate qa_screenshot is needed. Then qa_report {sessionId}. ` +
-          `Include exact reproduction steps and the evidence URIs so the report stands alone.\n\n` +
+          `Include exact reproduction steps and the evidence URIs so the report stands alone. ` +
+          `If the bug will be fixed, qa_flow_run {sessionId, flowYaml, prove:"before"} saves the failing flow, and the same call with ` +
+          `{proofId, prove:"after"} on the changed app checks the fix.\n\n` +
           batching() +
           '\n\n' +
           appControl(),

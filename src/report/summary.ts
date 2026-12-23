@@ -5,6 +5,7 @@
 
 import { FAILURES } from '../oracle/failures.js';
 import { isNotTested, latestAttempts, sliceChars, type ReportFinding, type ReportNote, type ReportStep } from './export.js';
+import { fixChecksOf } from '../proof/render.js';
 import { pickNotTestedLog, type LogPickInput } from './logTail.js';
 
 export type ReleaseRisk = 'ship' | 'caution' | 'block';
@@ -124,6 +125,7 @@ export interface AgentSummaryReport extends LogPickInput {
   highSeverityCount?: number;
   /** A broken or partly unknown .swipium/policy.json (the gate ignores what it can't read). */
   releasePolicyNotice?: string | null;
+  fixChecks?: unknown;
 }
 
 export interface AgentSummaryOptions {
@@ -231,6 +233,8 @@ export function buildAgentSummary(report: AgentSummaryReport, opts: AgentSummary
     } else if (!problems.length && risk !== 'SHIP' && report.executiveSummary?.nextAction) {
       lines.push(`Do: ${clip(report.executiveSummary.nextAction, clipAt)}`);
     }
+    for (const v of fixChecksOf(report).slice(-2))
+      lines.push(`Fix check ${v.proofId}: ${v.state}: ${clip(v.reason, clipAt)}. ${v.note.split(':')[0]}.`);
     if (problems.length) {
       lines.push(`Failures (${problems.length}):`);
       for (const n of problems.slice(0, nFail)) lines.push(failureLine(n, steps, clipAt));

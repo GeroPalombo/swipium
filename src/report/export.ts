@@ -10,6 +10,7 @@ import { sliceChars } from '../lib/text.js';
 import { createHash } from 'node:crypto';
 import { stableHash as contentHash } from '../lib/stableHash.js';
 import type { AutomationReadinessStandard, ReadinessLabel } from './readiness.js';
+import { fixCheckMarkdown, fixChecksOf } from '../proof/render.js';
 import type { FlakeClassification } from './flake.js';
 import type { FlowVerdict, PolicyDecision } from './policy.js';
 import { evidenceTaxonomyForNotes, type EvidenceKind, type EvidenceMethod, type EvidenceTaxonomy } from './evidence.js';
@@ -43,6 +44,8 @@ export interface ReportNote {
   origin?: string;
   /** Flow verdict came from a visual step. */
   visualStep?: boolean;
+  /** The outcome of a fix check (src/proof), which never counts towards flakiness. */
+  proofId?: string;
   /** session.steps numbers [from, to] this outcome covers. */
   stepRange?: [number, number];
   /** Evidence URIs (checkpoint screenshot, failure screenshot/dump, explicit artifactUris) that resolve
@@ -50,7 +53,7 @@ export interface ReportNote {
   evidence?: string[];
   /** The other attempts of the same workflow: earlier ones this one replaced, and later
    *  blocked / skipped / not_applicable ones that could not replace it. */
-  attempts?: Array<{ outcome: ReportNote['outcome']; at?: number; reason?: string }>;
+  attempts?: Array<{ outcome: ReportNote['outcome']; at?: number; reason?: string; proofId?: string }>;
   /** The attempts disagreed (a fail and a pass). */
   flaky?: boolean;
   /** A pass whose step range holds a high crash/ANR/app-error finding or a failed flow/smoke step. */
@@ -117,7 +120,8 @@ function resolveAttempts<T extends ReportNote>(notes: readonly T[]): Array<T | n
     const definitive = idxs.filter((i) => isDefinitive(notes[i]));
     const win = (definitive.length ? definitive : idxs).at(-1)!;
     const others = idxs.filter((i) => i !== win).map((i) => notes[i]);
-    const outcomes = new Set(idxs.map((i) => notes[i].outcome));
+    // A fix check expects a failure and then a pass: neither says the workflow is flaky.
+    const outcomes = new Set(idxs.filter((i) => !notes[i].proofId).map((i) => notes[i].outcome));
     for (const i of idxs) out[i] = null;
     // attempts is rebuilt from the raw notes every time (never appended to), so re-collapsing a saved
     // report that already carries attempts on its counting entry gives the same result.
@@ -128,6 +132,7 @@ function resolveAttempts<T extends ReportNote>(notes: readonly T[]): Array<T | n
         outcome: p.outcome,
         ...(p.at !== undefined ? { at: p.at } : {}),
         ...(p.reason ? { reason: p.reason } : {}),
+        ...(p.proofId ? { proofId: p.proofId } : {}),
       })),
       ...(outcomes.has('pass') && outcomes.has('fail') ? { flaky: true } : {}),
     };
@@ -303,6 +308,8 @@ export interface ReportData {
   flakeClassification?: FlakeClassification;
   /** Issue-memory markdown block, pre-rendered by the issues report bridge. */
   issuesMarkdown?: string;
+  /** Fix checks (src/proof/render.ts FixCheckView), validated again before rendering. */
+  fixChecks?: unknown;
   issueRecurrences?: string[];
 }
 
@@ -725,6 +732,7 @@ export function toMarkdown(r: ReportData): string {
     L.push('');
     for (const reason of r.executiveSummary.reasons) L.push(`- ${mdLine(reason)}`);
   }
+  for (const v of fixChecksOf(r)) L.push('', fixCheckMarkdown(v, '##'));
   // Issue memory: durable, cross-run issue ledger summary + recurrence warnings.
   if (r.issuesMarkdown) {
     L.push('');
@@ -932,7 +940,7 @@ function mdLine(s: string): string {
 
 /** A backtick fence longer than any backtick run in `content` (at least three), so no line of the
  *  content can close it. */
-function codeFence(content: string): string {
+export function codeFence(content: string): string {
   const longest = Math.max(0, ...(content.match(/`+/g) ?? []).map((run) => run.length));
   return '`'.repeat(Math.max(3, longest + 1));
 }
