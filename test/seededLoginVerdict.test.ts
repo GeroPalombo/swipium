@@ -112,6 +112,7 @@ describe('healthy app: an honest run keeps its verdict', () => {
     ['home "Inbox"', { home: 'inbox' }],
     ['home "Welcome back"', { home: 'welcome' }],
     ['a 6 s login, form still up', { loginMs: 6000 }],
+    ['a form in a web page that is blank for 6 s', { webForm: true, loginMs: 6000 }],
     ['a 6 s login behind a loading page', { loginMs: 6000, waitOn: 'page' }],
     ['email first, then password', { twoStep: true }],
     ['fields without ids', { noIds: true }],
@@ -223,7 +224,7 @@ describe('a submitted login nobody could confirm: CAUTION, the gate fails, and t
   });
 
   it.each([
-    ['the web page of the form goes blank', { webForm: true }],
+    ['the web page of the form goes blank', { webForm: true, login: 'dead' }],
     ['the tap on the button gets no answer', { submitTapFails: true }],
     ['a message whose only button does nothing', { failDialog: { text: 'Hmm, that is odd.' }, dialogStuck: true }],
   ] as Array<[string, SeededOptions]>)('%s', async (_n, o) => {

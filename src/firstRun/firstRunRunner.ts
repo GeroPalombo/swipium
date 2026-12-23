@@ -38,6 +38,7 @@ import {
   isUnreadableCanvas,
   messageAck,
   movedToAnotherApp,
+  offersRetry,
   showsFailure,
   showsRejection,
   stillOnForm,
@@ -797,6 +798,15 @@ export async function runFirstRun(
       };
     if (purpose === 'error' || (purpose === 'unknown' && showsFailure(o.visibleText, sub)))
       return blocked(true, `the app showed an error after the ${formName(sub)} was submitted`, stuckSetup(sub));
+    // The app let us in and then failed: neither a pass nor a login that is known to be dead.
+    if (offersRetry(o, sub))
+      return {
+        ...base,
+        outcome: 'blocked',
+        required: false,
+        reason: `the app left the ${formName(sub)} but shows an error with a retry button`,
+        recommendedSetup: 'Check the network and backend of this device, then re-run.',
+      };
     if (AUTH_PURPOSES_RUNTIME.has(purpose) || purpose === 'credential_setup') {
       if (!sub.secure) return undefined; // half way: the email went through, the password didn't yet
       if (sub.intent === 'create_account')

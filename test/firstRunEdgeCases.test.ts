@@ -93,6 +93,9 @@ describe.each(PLATFORMS)('%s: a broken login is blocked and required', (_p, App)
     ['error dialog with only a retry', { failDialog: { text: 'Could not load your profile', button: 'Retry' } }],
     ['a wait shown as words, forever', { stuckText: 'Preparing your workspace' }],
     ['a wait that reads as a home', { stuckText: 'Loading your profile' }],
+    ['an error that mentions the account', lands(text('Something went wrong loading your account'), button('Try again'))],
+    ['a maintenance page', lands(text('We are down for maintenance'), button('Refresh'))],
+    ['a session that expired at once', lands(text('Your session has expired'), button('Sign in again'))],
     ['a password step that goes back to the email', { twoStep: true, bounceToEmail: true }],
   ] as Array<[string, SeededOptions]>)('%s', async (_n, o) => {
     const r = await go(o, App);
@@ -119,6 +122,8 @@ describe.each(PLATFORMS)('%s: a healthy login passes', (_p, App) => {
 
   it.each([
     ['an email field on the home', lands(text('Inbox'), field('Email'), button('Continue'), button('Orders', 1000))],
+    ['a small home with an "Error log"', lands(text('Error log'), button('Reports'), button('Log out', 1000))],
+    ['a home that offers a PIN', lands(text('Dashboard'), button('Set up a PIN'), button('Log out', 1000))],
     ['another service to sign in to', lands(text('Shipment 42'), button('Sign in to Google Calendar', 300), button('Details'))],
     ['a biometric offer', lands(text('Use fingerprint to unlock Example?'), button('Enable', 700), button('Not now'))],
     ['a home in another language', lands(text('Bandeja de entrada'), button('Mis pedidos'), button('Cerrar sesi\u00f3n', 1000))],
@@ -127,6 +132,13 @@ describe.each(PLATFORMS)('%s: a healthy login passes', (_p, App) => {
     expect(r.login).toMatchObject({ outcome: 'pass' });
     expect(r.firstRun?.required).toBeFalsy();
     expect(r.app.typed).toHaveLength(2);
+  });
+
+  it.each([
+    ['no internet over the tabs', lands(text('No internet connection'), button('Retry'), button('Home', 1000), button('Profile', 1200))],
+    ['a suspended account', lands(text('Your account has been suspended'), button('Contact support'))],
+  ] as Array<[string, SeededOptions]>)('%s: not a pass, not a dead login', async (_n, o) => {
+    expect((await go(o, App)).login).toMatchObject({ outcome: 'blocked', required: false });
   });
 
   it('a sign-in sheet of another app is not a crash', async () => {

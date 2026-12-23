@@ -46,8 +46,14 @@ const PIN_COPY = /\b(?:pin|pass\s?code|unlock\s+code|security\s+question)\b/i;
 /** After a login the app asks for a different secret (a PIN, a passcode): past the login form, but
  *  nothing Swipium has a value for. */
 export function asksForAnotherSecret(s: WatchedScreen, sub: AuthSubmission): boolean {
-  return PIN_COPY.test(s.visibleText) && !PIN_COPY.test(sub.text) && !LOGIN_COPY.test(s.visibleText);
+  // A home that offers to set one up is not asking for it.
+  return !hasControl(s, SIGN_OUT) && PIN_COPY.test(s.visibleText) && !PIN_COPY.test(sub.text) && !LOGIN_COPY.test(s.visibleText);
 }
+
+const SIGN_OUT = /^(?:log|sign)\s?out$/i;
+const RETRY = /^(?:retry|try again|reload|refresh)$/i;
+const SIGN_IN_AGAIN = /^(?:log|sign)\s?in again$/i;
+const hasControl = (s: WatchedScreen, re: RegExp) => s.elements.some((e) => e.clickable && re.test((e.text || e.label || '').trim()));
 
 const ownerOf = (foreground: string) => foreground.split('/')[0];
 
@@ -155,9 +161,9 @@ export function isLoadingScreen(s: WatchedScreen): boolean {
 
 // The app refused the DATA (a tester's problem) vs. something else went wrong (the app's problem).
 const REJECTED =
-  /\b(?:(?:invalid|incorrect|wrong|unknown|bad)\s+(?:\w+\s+){0,3}?(?:e-?mail|password|passcode|credentials?|log\s?in|user\s?name|user|account|details)|(?:e-?mail|password|credentials?|user\s?name|account|user)\b[^.!?\n]{0,40}?\b(?:(?:is|are|was|were)\s+(?:invalid|incorrect|wrong|not\s+(?:valid|correct|recogni[sz]ed|registered|found))|(?:do(?:es)?\s?n[o']?t|did\s?n[o']?t|do(?:es)?\s+not|did\s+not)\s+(?:match|exist)|not\s+found|already\s+(?:exists|registered|taken|in\s+use)|is\s+taken|too\s+(?:weak|short|common))|(?:no|could\s?n[o']t\s+find\s+(?:an?|your))\s+account|account\s+(?:is\s+)?(?:locked|disabled|suspended)|too\s+many\s+(?:failed\s+)?attempts)/i;
+  /\b(?:(?:invalid|incorrect|(?<!went\s)wrong|unknown|bad)\s+(?:\w+\s+){0,3}?(?:e-?mail|password|passcode|credentials?|log\s?in|user\s?name|user|account|details)|(?:e-?mail|password|credentials?|user\s?name|account|user)\b[^.!?\n]{0,40}?\b(?:(?:is|are|was|were)\s+(?:invalid|incorrect|wrong|not\s+(?:valid|correct|recogni[sz]ed|registered|found))|(?:do(?:es)?\s?n[o']?t|did\s?n[o']?t|do(?:es)?\s+not|did\s+not)\s+(?:match|exist)|not\s+found|already\s+(?:exists|registered|taken|in\s+use)|is\s+taken|too\s+(?:weak|short|common))|(?:no|could\s?n[o']t\s+find\s+(?:an?|your))\s+account|account\s+(?:(?:is|was|has\s+been)\s+)?(?:locked|disabled|suspended)|too\s+many\s+(?:failed\s+)?attempts)/i;
 const BROKEN =
-  /\b(?:something\s+went\s+wrong|(?:network|server|connection|internal|unexpected|unknown)\s+error|error|failed|failure|time(?:d)?\s?out|offline|no\s+(?:internet|connection)|try\s+again|(?:could\s?n[o']t|could\s+not|can\s?not|can't|unable\s+to)\s+(?:reach|connect|load|log|sign|complete|process))\b/i;
+  /\b(?:something\s+went\s+wrong|(?:network|server|connection|internal|unexpected|unknown)\s+error|error|failed|failure|time(?:d)?\s?out|(?:down\s+for|under)\s+maintenance|offline|no\s+(?:internet|connection)|try\s+again|(?:could\s?n[o']t|could\s+not|can\s?not|can't|unable\s+to)\s+(?:reach|connect|load|log|sign|complete|process))\b/i;
 
 function newMatch(re: RegExp, now: string, before: string): boolean {
   const all = new RegExp(re.source, 'gi');
@@ -201,7 +207,13 @@ export function messageAck(s: WatchedScreen): SnapshotElement | undefined {
 /** A message that says the app failed, whatever other words it has ("Could not load your profile"
  *  reads as a home). */
 export function isFailureMessage(s: WatchedScreen, sub: AuthSubmission): boolean {
-  return isMessage(s) && showsFailure(s.visibleText, sub);
+  if (!isMessage(s) || !showsFailure(s.visibleText, sub)) return false;
+  return hasControl(s, RETRY) || !hasControl(s, SIGN_OUT); // "Error log" next to "Log out" is a small home
+}
+
+/** An error with a way to try again on a fuller screen ("No internet connection" over the tabs). */
+export function offersRetry(s: WatchedScreen, sub: AuthSubmission): boolean {
+  return hasControl(s, RETRY) && showsFailure(s.visibleText, sub);
 }
 
 /** After a login: is this the way in again (a form sent earlier, a password field, a plain "Sign in"
@@ -210,6 +222,7 @@ export function isSignInAgain(s: WatchedScreen, sent: AuthSubmission[]): boolean
   return (
     requiredInputsFor(s.elements).some(isSecret) ||
     sent.some((f) => stillOnForm(s, f)) ||
+    hasControl(s, SIGN_IN_AGAIN) ||
     s.elements.some((e) => SIGN_IN_LINK_EXACT.test(e.label || e.text || ''))
   );
 }
