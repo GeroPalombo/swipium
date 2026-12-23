@@ -18,6 +18,12 @@ Swipium is an MCP server that tests mobile apps on local Android Emulators and i
 
 Ask the user only on needs_input or consent; otherwise keep going. `qa_status {sessionId}` returns the single next call when you are unsure.
 
+## What you may claim
+
+Relay the `Tested: ... Not covered: ...` line of the report with the verdict. SHIP covers only what is listed after `Tested`: never say that anything else works. `Not judged` and agent notes are not passes.
+
+`REQUIRED_FLOW_NOT_PASSED`: the login or first run was tried and did not get through, so the release gate fails. Tell the user where it stopped, with the evidence and the `do:` step. It can be the app, but also the backend, the network, the test account or a screen Swipium could not read: do not call it an app bug until that is checked.
+
 ## One feature or one bug
 
 - One feature: `qa_test_feature {feature:"<name>", mode:"execute"}`, then the same loop.
@@ -56,6 +62,10 @@ Use qa_snapshot + qa_act only to explore an unknown screen. Validate a flow you 
 
 Credentials: the best path is SWIPIUM_TEST_EMAIL and SWIPIUM_TEST_PASSWORD (plus SWIPIUM_TEST_OTP when needed) in the MCP server environment, so no secret passes through the chat. Flows reference them as ${SWIPIUM_TEST_EMAIL}. If the user types them in answer to a needs_input question, pass them to qa_continue_from_blocker (redacted at once, never echoed). Never write secrets into flow files.
 
+## Login and onboarding
+
+To get past a login or onboarding by hand: `qa_first_run {sessionId, mode:"continue", until:"until_home"}` on a prepared device. state `ready` means it paused, not that it finished: call it again with the same arguments until the state is another one. Stopping early leaves the first run as not passed.
+
 ## App control
 
 Setup and verification shortcuts (prefer these over raw adb or simctl): qa_app_control {action: "restart"} for persistence checks, "clear_data" / "fresh_start" for a clean state (consent-gated; RN/Expo also need acknowledgeBundleRisk), "background" / "foreground"; qa_act {action:"open_url", url} (or a flow `openUrl` step) to jump straight to a screen via a deep link; qa_network for offline checks; qa_clear_overlay for a keyboard, dialog or banner in the way.
@@ -74,7 +84,7 @@ If setup returns NO_ARTIFACT, WebDriverAgent is not installed: ask the user to r
 
 After a clean run, `qa_generate {sessionId, target:"flow", save:true}` writes a replayable .swipium/flows/*.yaml (without save:true it only returns the draft) and `qa_suite_generate {sessionId}` merges test cases into .swipium/test-suite.json.
 
-With `SWIPIUM_TOOLS=core`, qa_flow_check, qa_network, qa_suite_generate and qa_suite_lint are hidden; they need `SWIPIUM_TOOLS=all` (the default). Under core, validate a flow with `qa_flow_run {mode:"plan", flowYaml}` instead of qa_flow_check.
+With `SWIPIUM_TOOLS=core`, qa_first_run, qa_flow_check, qa_network, qa_suite_generate and qa_suite_lint are hidden; they need `SWIPIUM_TOOLS=all` (the default). Under core, validate a flow with `qa_flow_run {mode:"plan", flowYaml}` instead of qa_flow_check.
 
 ## CI
 
