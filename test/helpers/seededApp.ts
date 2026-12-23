@@ -430,9 +430,13 @@ export async function onFakeTime<T>(fn: () => Promise<T>, limitMs = 20 * 60_000)
       settled = true;
     });
     p.catch(() => undefined);
+    const realStart = performance.now();
     while (!settled) {
-      await vi.advanceTimersByTimeAsync(50);
+      // The clock moves only while something waits on it. Moving it during real work (image or file
+      // processing) made the elapsed time depend on how fast the machine is.
+      if (vi.getTimerCount() > 0) await vi.advanceTimersByTimeAsync(50);
       await new Promise<void>((r) => setImmediate(r));
+      if (performance.now() - realStart > 60_000) throw new Error('the run did not settle within 60 s of real time');
       if (Date.now() - t0 > limitMs) throw new Error('fake time limit reached: the run never settled');
     }
     return { value: await p, elapsedMs: Date.now() - t0 };
