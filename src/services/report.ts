@@ -476,7 +476,17 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
     ),
   ];
   const explorationBlocked = session.exploration?.state === 'blocked';
+  // A sign-up Swipium refused to fill in: the app behind it was never seen.
+  const firstRunRefused = gated.some((n) => n.origin === 'first_run' && n.outcome === 'skipped');
   const coverageGaps = [
+    ...(firstRunRefused
+      ? [
+          {
+            reason: 'the first run stopped at an account form Swipium may not fill in here, so the app behind it was not covered',
+            next: 'Set SWIPIUM_TEST_EMAIL / SWIPIUM_TEST_PASSWORD in the server env, or allow generated accounts for this test environment, then re-run.',
+          },
+        ]
+      : []),
     ...(budgetSkipped.length
       ? [
           {
@@ -623,6 +633,7 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
       return { status: 'BLOCKED', summary };
     }
     if (notTested && countsAsNotTested) return { status: 'NOT_COVERED', summary: `Not covered: ${notTested.reason}.` };
+    if (firstRunRefused) return { status: 'PARTIAL', summary: `Not covered: ${coverageGaps[0].reason}.` };
     if (budgetSkipped.length)
       return {
         status: 'PARTIAL',

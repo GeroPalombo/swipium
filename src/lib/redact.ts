@@ -48,8 +48,10 @@ const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 function encodedVariants(sec: string): string[] {
   const xml = sec.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
   const xmlNum = xml.replace(/&apos;/g, '&#39;');
+  // UI trees (uiautomator, WebDriverAgent) leave an apostrophe as it is.
+  const xmlTree = xml.replace(/&apos;/g, "'");
   const json = JSON.stringify(sec).slice(1, -1);
-  return [...new Set([xml, xmlNum, json])].filter((v) => v !== sec);
+  return [...new Set([xml, xmlNum, xmlTree, json])].filter((v) => v !== sec);
 }
 
 type Matcher = { kind: 'substring'; value: string } | { kind: 'token'; re: RegExp };

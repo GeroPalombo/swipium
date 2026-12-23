@@ -14,7 +14,9 @@ import { waitForAppRender } from '../snapshot/renderWait.js';
 import { isForegroundOf } from '../lib/launchWait.js';
 import { CancelledError, currentSignal, isAbortError, sleepOrCancel, throwIfCancelled } from '../lib/abortScope.js';
 import { makeRedactor, redactXmlText } from '../lib/redact.js';
+import { imageDiff } from '../lib/image.js';
 import { checkHealth } from '../oracle/health.js';
+import { isRequiredNotPassed, latestAttempts } from '../report/export.js';
 import { recordHealthFindings } from '../oracle/record.js';
 import { iosAlertCancel, permissionDeniedNote } from '../snapshot/overlays.js';
 import { structuredSignature } from '../explore/signatures.js';
@@ -27,8 +29,13 @@ import { requiredInputsFor } from './classifyScreen.js';
 import {
   asksForAnotherSecret,
   captureSubmission,
+  disabledSubmit,
   hasBusyIndicator,
+  isFailureMessage,
   isLoadingScreen,
+  isSignInAgain,
+  isUnreadableCanvas,
+  messageAck,
   movedToAnotherApp,
   showsFailure,
   showsRejection,
@@ -126,6 +133,8 @@ const DEFAULT_MAX_STEPS = 15;
  *  splash first, so it gets a few. */
 const SECOND_LOOK_MS = 2000;
 const LOOKS_AFTER_LOGIN = 3;
+/** A filled form may enable its button only after an async check. */
+const ENABLE_WAIT_MS = 5000;
 
 const GATE_PURPOSES: ReadonlySet<ScreenPurpose> = new Set(['paywall', 'otp_or_email_verification', 'permissions_prompt']);
 const TERMINAL_PURPOSES: ReadonlySet<ScreenPurpose> = new Set(['home', 'feature', 'settings']);
@@ -272,6 +281,7 @@ export async function runFirstRun(
   const generatedVariables: FirstRunResult['generatedVariables'] = [];
   let fromSignature: string | undefined;
   let lastSignature: string | undefined;
+  let lastShot: string | undefined;
   let sameSignatureCount = 0;
   let result: Partial<FirstRunResult> = {};
   let finalState: FirstRunPlan['state'] = 'blocked';
@@ -290,6 +300,17 @@ export async function runFirstRun(
     const o = await observeScreen(sessions, session, driver, { screenshot });
     throwIfCancelled(signal); // a cancelled dump reads as an empty screen
     return o;
+  };
+  const pictureChanged = (a?: string, b?: string): boolean => {
+    const [x, y] = [a, b].map((u) => (u ? sessions.findArtifact(u)?.rec.path : undefined));
+    if (!x || !y) return false;
+    try {
+      // More than a clock, a caret or a pressed state.
+      const d = imageDiff(readFileSync(x), readFileSync(y));
+      return d.comparable && d.ratio > 0.02;
+    } catch {
+      return false;
+    }
   };
   // Typed values (the email too, which is not a session secret) never reach a note, step or dump.
   const redactor = () => makeRedactor([...session.secrets, ...session.inputValues.values()]);
@@ -413,6 +434,7 @@ export async function runFirstRun(
   let lastStep: number | undefined;
   let acted = false;
   let submission: AuthSubmission | undefined; // the last credentials sent
+  const sent: AuthSubmission[] = []; // every form sent in this run
   let pending = false; // ... and we have not seen the app leave that form yet
   let loginOutcome: LoginOutcome | undefined;
   let extraLooks = 0;
@@ -461,6 +483,8 @@ export async function runFirstRun(
   const appGone = async (o: Observation): Promise<boolean> => {
     if (!session.appId || !o.foreground || o.foreground === 'unknown' || isForegroundOf(o.foreground, session.appId)) return false;
     if (LAUNCHER_RE.test(o.foreground)) return true;
+    // WDA's isRunning means "in front", so it says nothing more here (a sign-in sheet, Settings).
+    if (driver.kind === 'wda') return false;
     return !(await driver.isRunning(session.appId).catch(() => true));
   };
   const otherAppInFront = (o: Observation) =>
@@ -510,7 +534,7 @@ export async function runFirstRun(
     intent: AuthIntent,
     obs: Observation,
     rec: FirstRunStepRecord,
-  ): Promise<'submitted' | 'no_submit' | 'not_typed' | 'left'> => {
+  ): Promise<'submitted' | 'no_submit' | 'disabled' | 'not_typed' | 'left'> => {
     let screen: Observation = obs;
     const fields = requiredInputsFor(obs.elements);
     const look = async () => {
@@ -521,10 +545,12 @@ export async function runFirstRun(
       if (!o.dumpFailed) screen = o;
     };
     // The form went away while it was being filled (it submits itself): judged like a submit.
-    const leftByItself = () => {
+    const leftByItself = async () => {
       if (rec.actions.some((x) => x.type === 'type')) {
         submission = captureSubmission(obs, intent);
+        sent.push(submission);
         pending = true;
+        await waitToLeave(submission);
       }
       return 'left' as const;
     };
@@ -537,9 +563,13 @@ export async function runFirstRun(
       const id = action.locator?.strategy === 'id' ? action.locator.value : undefined;
       const found =
         (id ? now.find((f) => f.locator?.strategy === 'id' && f.locator.value === id) : undefined) ??
-        (now.length === fields.length ? now[idx] : undefined);
+        (now.length === fields.length && now[idx]?.secure === fields[idx]?.secure ? now[idx] : undefined) ??
+        // The form changed under us: the same kind of field, if there is only one.
+        (now.filter((f) => f.field === action.field).length === 1 ? now.find((f) => f.field === action.field) : undefined);
+      // Never type where the field used to be: a password could land in a plain one.
+      if (!found) return 'not_typed';
       const t0 = Date.now();
-      const outcome = await executeAction(found ? { ...action, bounds: found.bounds } : action, obs.foreground);
+      const outcome = await executeAction({ ...action, bounds: found.bounds }, obs.foreground);
       addStep('type', `fill the ${(action.field ?? 'text').replace(/_/g, ' ')} field`, outcome === 'done' ? 'ok' : 'failed', t0, obs);
       rec.actions.push({ type: action.type, label: scrub(action.label ?? ''), field: action.field, outcome });
       if (outcome !== 'done') return 'not_typed';
@@ -561,6 +591,15 @@ export async function runFirstRun(
       }
     }
     if (!requiredInputsFor(screen.elements).length) return leftByItself();
+    const enableBy = Math.min(Date.now() + ENABLE_WAIT_MS, deadline);
+    while (disabledSubmit(screen, intent) && Date.now() < enableBy) {
+      await sleepOrCancel(LOGIN_POLL_MS, signal);
+      const o = await observe(false);
+      if (!o.dumpFailed) screen = o;
+    }
+    if (!requiredInputsFor(screen.elements).length) return leftByItself();
+    const greyed = disabledSubmit(screen, intent);
+    if (greyed && !greyed.clickable) return 'disabled';
     const button = findSubmit(screen.elements, intent);
     if (!button) return 'no_submit';
     throwIfCancelled(signal);
@@ -585,6 +624,7 @@ export async function runFirstRun(
       submission = undefined;
       return 'not_typed';
     }
+    sent.push(submission);
     pending = true;
     const passwordFrom = actions.find((x) => x.field === 'password')?.value?.source;
     if (passwordFrom === 'generator') createdAccount = true;
@@ -617,8 +657,17 @@ export async function runFirstRun(
       loginBlocked(sub, true, `still on the ${formName(sub)} screen ${waited} s after submitting it once${how}`, stuckSetup(sub));
       return true;
     }
+    if (isUnreadableCanvas(o)) {
+      pending = false; // a web view without a readable tree: judged by judgeLanding
+      return false;
+    }
     if (isLoadingScreen(o)) {
-      loginBlocked(sub, true, `the app is still loading ${waited} s after the ${formName(sub)} form was submitted`, stuckSetup(sub));
+      const how = hasBusyIndicator(o) || !o.elements.length ? 'is still loading' : 'shows nothing to act on';
+      loginBlocked(sub, true, `the app ${how} ${waited} s after the ${formName(sub)} form was submitted`, stuckSetup(sub));
+      return true;
+    }
+    if (isFailureMessage(o, sub)) {
+      loginBlocked(sub, true, `the app showed an error after the ${formName(sub)} was submitted`, stuckSetup(sub));
       return true;
     }
     pending = false;
@@ -656,13 +705,17 @@ export async function runFirstRun(
         `the app asked for a one-time code after the ${formName(sub)}`,
         'Use an account without a verification step, or provide the code.',
       );
-    if (o.dumpFailed)
+    if (o.dumpFailed || isUnreadableCanvas(o) || messageAck(o))
       return {
         ...base,
         outcome: 'blocked',
         required: false,
-        reason: `the screen after the ${formName(sub)} could not be read`,
-        recommendedSetup: 'Check the device connection, then re-run.',
+        reason: messageAck(o)
+          ? `a message covers the app after the ${formName(sub)}`
+          : `the screen after the ${formName(sub)} could not be read`,
+        recommendedSetup: messageAck(o)
+          ? 'Read the message on the screenshot, close it, then re-run.'
+          : 'Look at the screenshot: the UI tree has nothing to check there. Then check the device connection and re-run.',
       };
     if (purpose === 'error' || (purpose === 'unknown' && showsFailure(o.visibleText, sub)))
       return blocked(true, `the app showed an error after the ${formName(sub)} was submitted`, stuckSetup(sub));
@@ -672,7 +725,8 @@ export async function runFirstRun(
         return AUTH_PURPOSES_RUNTIME.has(purpose)
           ? { ...base, outcome: 'pass', required: false, reason: 'the sign-up form was accepted' }
           : undefined;
-      if (purpose !== 'credential_setup') return blocked(true, 'back on a sign-in screen after submitting the login', stuckSetup(sub));
+      if (purpose !== 'credential_setup' && isSignInAgain(o, sent))
+        return blocked(true, 'back on a sign-in screen after submitting the login', stuckSetup(sub));
     }
     return {
       ...base,
@@ -783,6 +837,23 @@ export async function runFirstRun(
         stop('blocked', `another app is in front (${obs.foreground})`, { outcome: 'blocked' });
         return;
       }
+      // A message with a single "OK" after the submit: close it, as with an iOS alert, to see whether
+      // the app is still on the form.
+      const ack = submission && !submission.rejected && !showsRejection(obs.visibleText, submission) ? messageAck(obs) : undefined;
+      if (submission && ack?.bounds && opts.mode !== 'one_step' && alertCloses < 3) {
+        alertCloses++;
+        const b = ack.bounds;
+        sessions.addWorkaround(
+          session,
+          `first run closed a message with "${scrub(ack.text ?? ack.label ?? 'OK')}" after the ${formName(submission)}`,
+        );
+        await driver.tapXY(Math.round((b[0] + b[2]) / 2), Math.round((b[1] + b[3]) / 2)).catch(() => {});
+        sessions.bump(session, 'actions');
+        await settle(driver, { timeoutMs: 4000 }).catch(() => {});
+        if (pending) await waitToLeave(submission);
+        i--; // bounded by alertCloses
+        continue;
+      }
       if (submission && pending && judgeSubmit(obs, submission)) {
         steps.push({ ...stepRec, state: 'blocked', reason: stoppedReason });
         return;
@@ -802,6 +873,18 @@ export async function runFirstRun(
           });
         else if (submission.rejected) loginBlocked(submission, false, 'the app rejected the login data', rejectedSetup);
         else loginBlocked(submission, true, 'back on the login screen after submitting it once', stuckSetup(submission));
+        return;
+      }
+
+      // The login went in: nothing else that looks like a sign-in form is filled or followed.
+      if (submission?.secure && submission.intent === 'login' && AUTH_PURPOSES_RUNTIME.has(purpose)) {
+        steps.push({ ...stepRec, state: 'blocked' });
+        if (isSignInAgain(obs, sent))
+          loginBlocked(submission, true, 'back on a sign-in screen after submitting the login', stuckSetup(submission));
+        else
+          stop('blocked', 'a screen with sign-in words or an email field came after the login; nothing was typed there', {
+            outcome: 'blocked',
+          });
         return;
       }
 
@@ -856,13 +939,18 @@ export async function runFirstRun(
       if (cap || budgetStop) {
         steps.push(stepRec);
         // The session budget is the caller's limit, not the app's: not covered, but not a failure.
-        stop('blocked', cap ?? `session budget: ${budgetStop}`, { outcome: 'blocked', required: !!cap });
+        // It doesn't clear an earlier run that did find one either.
+        const openBefore = latestAttempts(session.notes).some((n) => n.workflow === 'first_run' && isRequiredNotPassed(n));
+        stop('blocked', cap ?? `session budget: ${budgetStop}`, { outcome: 'blocked', required: !!cap || openBefore });
         return;
       }
 
       // Progress detection: did the last actions change the screen?
-      sameSignatureCount = lastSignature === obs.screenSignature ? sameSignatureCount + 1 : 0;
+      // Pages that only change a picture have the same tree: then the pixels decide.
+      sameSignatureCount =
+        lastSignature === obs.screenSignature && !pictureChanged(lastShot, obs.screenshotUri) ? sameSignatureCount + 1 : 0;
       lastSignature = obs.screenSignature;
+      lastShot = obs.screenshotUri;
       fromSignature = obs.screenSignature;
       if (sameSignatureCount >= 3) {
         steps.push(stepRec);
@@ -889,6 +977,11 @@ export async function runFirstRun(
           plan.pathTaken === 'create_account' ||
           (plan.pathTaken === 'credential_setup' && (submission?.intent === 'create_account' || !hasProvidedCredentials(session)));
         const how = await fillAndSubmit(plan.actions, signUp ? 'create_account' : 'login', obs, stepRec);
+        if (how === 'disabled') {
+          const sub = captureSubmission(obs, signUp ? 'create_account' : 'login');
+          loginBlocked(sub, true, `the ${formName(sub)} button stayed disabled with the form filled in`, stuckSetup(sub));
+          return;
+        }
         if (how === 'no_submit' || how === 'not_typed') {
           stop('blocked', how === 'no_submit' ? 'the form was filled but no submit button was found' : 'the form could not be filled', {
             outcome: 'blocked',

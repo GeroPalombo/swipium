@@ -15,6 +15,7 @@ import { runSmoke } from '../../services/smoke.js';
 import { linkExploreStep, runExplore } from '../../explore/runner.js';
 import { runFirstRun, resolveFirstRunPolicy, observeScreen, type LoginOutcome } from '../../firstRun/firstRunRunner.js';
 import { isAbortError } from '../../lib/abortScope.js';
+import { isRequiredNotPassed, latestAttempts } from '../../report/export.js';
 import { planFirstRun } from '../../firstRun/firstRunPlanner.js';
 import type { AppMapPatch, ScreenPurpose } from '../../firstRun/types.js';
 import { generateAndCompileSuite, type SuiteGenerationResult } from '../../services/suiteGenerate.js';
@@ -471,7 +472,11 @@ export async function runExecutePipeline(sessions: SessionStore, session: Sessio
     }
     // Goal test_login always ends with an explicit login outcome, never a silent pass. The first run
     // records it when it submitted credentials; without that there is no login to call a pass.
-    if (a.goal === 'test_login' && !loginOutcome) {
+    // Nor does "not performed this time" replace an earlier login that got stuck: that one stays open.
+    const loginStillOpen = latestAttempts(session.notes).some(
+      (n) => n.workflow === 'login' && n.origin === 'first_run' && isRequiredNotPassed(n),
+    );
+    if (a.goal === 'test_login' && !loginOutcome && !loginStillOpen) {
       const auth = session.auth;
       sessions.addNote(
         session,

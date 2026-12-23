@@ -29,6 +29,7 @@ const { reportPolicyVerdicts, toJUnit, toGithubSummary, toSarif, toMarkdown } = 
 const { applyPolicy, loadPolicy } = await import('../src/report/policy.js');
 type ReportData = import('../src/report/export.js').ReportData;
 type ExecuteArgs = import('../src/orchestration/testThis/types.js').ExecuteArgs;
+type TestNote = import('../src/session/store.js').TestNote;
 type TestGoal = import('../src/orchestration/goal.js').TestGoal;
 
 const roots: string[] = [];
@@ -40,9 +41,11 @@ interface RunOptions {
   creds?: boolean;
   likelyAuth?: boolean;
   policy?: Record<string, unknown>;
+  /** Notes an earlier run of the session left. */
+  notes?: TestNote[];
 }
 
-async function run(goal: TestGoal, seeded: SeededOptions, { creds = true, likelyAuth = true, policy }: RunOptions = {}) {
+async function run(goal: TestGoal, seeded: SeededOptions, { creds = true, likelyAuth = true, policy, notes = [] }: RunOptions = {}) {
   app = new SeededApp(seeded);
   const root = mkdtempSync(join(tmpdir(), 'swipium-seeded-'));
   roots.push(root);
@@ -61,6 +64,7 @@ async function run(goal: TestGoal, seeded: SeededOptions, { creds = true, likely
       { varName: 'SWIPIUM_TEST_PASSWORD', secret: true, source: 'env', at: 0 } as never,
     );
   }
+  session.notes.push(...notes);
   const flags = resolveGoalFlags(goal);
   const job = sessions.createJob(session, 'test_this:execute');
   const args = {
@@ -151,6 +155,8 @@ describe('broken login: never SHIP, and the gate fails', () => {
     ['endless spinner over the form', { login: 'spinner' }],
     ['endless full-screen spinner', { login: 'spinner_page' }],
     ['server error on the form', { login: 'network_error' }],
+    ['error dialog that mentions the profile', { failDialog: { text: 'Could not load your profile' } }],
+    ['button greyed out for good', { greyed: {} }],
     ['two-step login with a dead email step', { twoStep: true, deadStep: 'email' }],
     ['two-step login with a dead password step', { twoStep: true, deadStep: 'password' }],
   ];
@@ -164,6 +170,14 @@ describe('broken login: never SHIP, and the gate fails', () => {
       expect(r.outcome('first_run')).toMatchObject({ outcome: 'blocked', required: true });
     });
   }
+
+  it('a later run that never submitted a login does not clear the dead one', async () => {
+    const dead: TestNote = { at: 1, workflow: 'login', outcome: 'blocked', required: true, origin: 'first_run' };
+    const again = await run('test_login', { start: 'home' }, { notes: [dead] });
+    expect(again.gate.blocked).toContain('login: REQUIRED_FLOW_NOT_PASSED');
+    const fixed = await run('test_login', {}, { notes: [dead] });
+    expect(fixed.gate.block).toBe(false);
+  });
 
   it('submits the credentials once and gives the login 20 s', async () => {
     const r = await run('smoke', { login: 'dead' });
@@ -202,6 +216,13 @@ describe('things a tester has to sort out: CAUTION, the gate passes', () => {
       expect(r.app.submissions.filter((s) => s.kind === 'login')).toHaveLength(1);
     }
   });
+});
+
+it('a sign-up Swipium refused to fill in is not a SHIP', async () => {
+  const r = await run('smoke', { start: 'signup' }, { creds: false });
+  expect(r.outcome('first_run')).toMatchObject({ outcome: 'skipped', category: 'destructive_refused' });
+  expect(r.risk).toBe('caution');
+  expect(r.gate.block).toBe(false);
 });
 
 describe('crashes', () => {

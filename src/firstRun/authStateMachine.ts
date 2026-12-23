@@ -31,6 +31,16 @@ export function chooseAuthIntent(purpose: ScreenPurpose, session: Session, gener
   return generationAllowed ? 'create_account' : 'login';
 }
 
+const SUBMIT_EXACT = /^\s*(sign\s?in|log\s?in|sign\s?up|register|create\s+(an\s+)?account|continue|next|done|submit)\s*$/i;
+const EDITABLE_ROLE = /EditText|TextField|TextInput|text-field/i;
+const labelOf = (e: SnapshotElement) => (e.label || e.text || '').trim();
+
+/** Is this the text of a submit button itself ("Log in"), and not of a link that mentions it
+ *  ("Can't log in?")? */
+export function isSubmitLabel(label: string, intent: AuthIntent): boolean {
+  return SUBMIT_EXACT.test(label) && (intent === 'create_account' ? SUBMIT_CREATE : SUBMIT_LOGIN).test(label);
+}
+
 /** The control that submits an auth form (never a field, never a third-party sign-in). */
 export function findSubmit(elements: SnapshotElement[], intent: AuthIntent): SnapshotElement | undefined {
   const re = intent === 'create_account' ? SUBMIT_CREATE : SUBMIT_LOGIN;
@@ -39,17 +49,24 @@ export function findSubmit(elements: SnapshotElement[], intent: AuthIntent): Sna
   const buttons = elements.filter(
     (e) =>
       e.clickable &&
-      !/EditText|TextField|TextInput|text-field/i.test(e.role) &&
+      !EDITABLE_ROLE.test(e.role) &&
       !isThirdPartySignIn({ label: e.label ?? e.text, id: e.id }) &&
       !isThirdPartySignIn({ label: e.text, id: e.id }),
   );
+  // A "Log in" tab above the form and a "Can't log in?" link carry the verb too: the button named
+  // exactly so under the fields goes first.
+  const fieldsEnd = Math.max(...elements.filter((e) => EDITABLE_ROLE.test(e.role) || e.secure).map((e) => e.bounds?.[3] ?? 0), 0);
+  const exact = buttons.filter((e) => isSubmitLabel(labelOf(e), intent));
   return (
+    exact.find((e) => (e.bounds?.[1] ?? 0) >= fieldsEnd) ??
+    exact[0] ??
     buttons.find((e) => re.test(`${e.label ?? ''} ${e.text ?? ''} ${e.id ?? ''}`)) ??
     buttons.find((e) => /\b(continue|next|done|submit)\b/i.test(`${e.label ?? ''} ${e.text ?? ''}`))
   );
 }
 
-const SIGN_IN_LINK_EXACT = /^\s*(sign\s?in|log\s?in)\s*[.!>]?\s*$/i;
+/** "Sign in" / "Log in" and nothing else. */
+export const SIGN_IN_LINK_EXACT = /^\s*(sign\s?in|log\s?in)\s*[.!>]?\s*$/i;
 const SIGN_IN_LINK = /\b(sign\s?in|log\s?in)\b/i;
 const EMAIL_LINK = /\b(by|with|use|via)\s+(e-?mail)\b|^\s*e-?mail\s*$/i;
 

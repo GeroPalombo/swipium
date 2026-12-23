@@ -603,11 +603,11 @@ and the app gets 20 s to leave the form.
 | What happened | Result | Gate |
 | --- | --- | --- |
 | Reached the home, or left the login | `pass` | passes |
-| Still on the login after 20 s (dead button, endless spinner, server error), or back on it | `blocked`, required | **fails** |
+| Still on the login after 20 s (dead button, endless spinner, server error), back on it, or its button stays disabled with the form filled in | `blocked`, required | **fails** |
 | A first-run control that changes nothing, or the time or step cap | `blocked`, required | **fails** |
 | The app closed on the way | `blocked`, required, plus a crash finding | **fails** |
 | No credentials, a one-time code or PIN, rejected credentials, a screen that waits for an answer | `blocked`, `missing_test_data` | passes |
-| A permission prompt, a paywall, an alert or an unknown screen; the session budget ran out | `blocked` | passes |
+| A permission prompt, a paywall, an alert, an unknown screen or one without a readable UI tree; the session budget ran out | `blocked` | passes |
 | Creating an account was refused (production-like environment) | `skipped` | passes |
 
 Every one of these but a pass is release risk `caution` at least. A required result is never recorded
