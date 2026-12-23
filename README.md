@@ -18,7 +18,7 @@ Swipium gives a coding agent (Claude Code, Codex, Cursor, Gemini CLI, VS Code an
 
 An agent can already call `adb` and `simctl`, or tap through a device-control MCP server. Then it has to judge by itself whether the app works. Swipium adds the QA part:
 
-- **A verdict with evidence.** A run ends in SHIP, CAUTION or BLOCK, with the screenshots, logs and steps behind it. A run that tested nothing is never SHIP.
+- **A verdict with evidence.** A run ends in SHIP, CAUTION or BLOCK, with the screenshots, logs and steps behind it. A run that tested nothing, or got stuck on the login, is never SHIP.
 - **Consent.** Builds, boots, installs and data wipes ask you first and show what will run.
 - **Repeatable flows.** Save a run as a YAML flow and replay the same steps later.
 - **Before and after.** Run one flow on the broken build and on the changed one, to [check a fix](#check-a-fix).
@@ -62,7 +62,7 @@ Good to know:
 - **Two states.** The job `status` is `running`, `done`, `failed`, or `cancelled`. The run's `result.state` is `completed` or `needs_input` (job `done`), or `blocked` or `unsafe` (job `failed`). `needs_input` means one question for you, such as login credentials.
 - **A report** with separate verdicts for the app, coverage, and Swipium itself. A completed run inlines a short head (verdict, failures with their failing step and screenshot URI) and saves `report.md` for the agent; a blocked run names the fix. For you there is `report.html`: one self-contained page with the verdict, each failure with its screenshot and log, and the step timeline, which opens offline in any browser (the agent gives you its path, `reportHtmlPath`; [what's in it](docs/concepts.md#whats-in-a-report)).
 
-<img src="docs/assets/report-html.png" alt="Swipium report.html for a failed run: a red Release gate: BLOCK banner with the reason and next action, then the failing checkout workflow with its screenshot of a React Native red screen, failing step #6 tap &quot;Pay&quot; and code REDBOX" width="720">
+<img src="docs/assets/report-html.png" alt="Swipium report.html for a failed run (sample data): a red Release gate: BLOCK banner with the reason and next action, then the failing checkout workflow with its screenshot of a React Native red screen, failing step #6 tap &quot;Pay&quot; and code REDBOX" width="720">
 
 ### A session, abbreviated
 
@@ -121,7 +121,7 @@ Each call asks for one approval and runs as a job; the states above are the job'
 | Goal | Prompt |
 | --- | --- |
 | Smoke test | "Use Swipium to smoke test this app: qa_test_this with goal smoke and waitForCompletion, then summarize the report." |
-| Test login | "Use Swipium to test login with goal test_login. Don't ask me for the password: type `${SWIPIUM_TEST_EMAIL}` and `${SWIPIUM_TEST_PASSWORD}` with qa_act." (set both in the server `env`; placeholders expand server-side and secret values are redacted) |
+| Test login | "Use Swipium to test login: qa_test_this with goal test_login and waitForCompletion, then tell me whether the login passed and show me the evidence." (set `SWIPIUM_TEST_EMAIL` and `SWIPIUM_TEST_PASSWORD` in the server `env` first, so the password never goes through the chat) |
 | Reproduce a bug | "Use Swipium to reproduce this bug with goal reproduce_bug and goalText: 'checkout button does nothing after adding a coupon'. Attach the evidence." |
 | Check a fix | "Use a Swipium fix check on the login bug: run the flow on the current build with prove before, fix the code, install the new build, then run prove after and give me the result and its reason." |
 | Save a flow | "Turn the last Swipium run into a flow named login-smoke with qa_generate and save it." |
@@ -148,14 +148,13 @@ Emulators and simulators only: physical devices are refused ([why](docs/physical
 
 ```text
 qa_test_this {waitForCompletion:true}  >  consent  >  job
-                                                       │
-         qa_job_status {waitMs}  <─── still running ───┘
-           ├─ completed          >  relay reportHead (inline), give the report.html path
-           ├─ blocked / unsafe   >  the fix in nextRecommendedAction
-           └─ needs_input        >  ask you one question  >  qa_continue_from_blocker (resumes the run)
+  ├─ still running      >  qa_job_status {waitMs:45000} until it ends
+  ├─ completed          >  relay reportHead (inline), give the report.html path
+  ├─ blocked / unsafe   >  the fix in nextRecommendedAction
+  └─ needs_input        >  ask you one question  >  qa_continue_from_blocker (resumes the run)
 ```
 
-`qa_test_this` finds or builds the app, boots a simulator, installs and launches the app, runs a smoke check (plus exploration or suite generation, per `goal`), and always writes a report. Failures carry a `failureCode` that `qa_explain_blocker` explains. For hands-on work the agent opens a session (`qa_start_session`), reads the screen with `qa_snapshot`, acts on element refs such as `@e3` (stable while the element stays on screen), and batches 3 or more known steps in one `qa_flow_run {flowYaml}`.
+`qa_test_this` finds or builds the app, boots an emulator or simulator, installs and launches the app, runs a smoke check (plus exploration or suite generation, per `goal`), and always writes a report. Failures carry a `failureCode` that `qa_explain_blocker` explains. For hands-on work the agent opens a session (`qa_start_session`), reads the screen with `qa_snapshot`, acts on element refs such as `@e3` (stable while the element stays on screen), and batches 3 or more known steps in one `qa_flow_run {flowYaml}`.
 
 Concepts, explained in **[docs/concepts.md](docs/concepts.md)**:
 

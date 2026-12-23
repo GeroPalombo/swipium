@@ -402,7 +402,7 @@ What differs on a 2026-07-28 connection:
 The same in both eras: cancellation (`notifications/cancelled`), the `INVALID_ARGUMENT`,
 `STALE_CLIENT` and `CONSENT_*` envelopes, and the `-32602` error for a missing resource.
 
-Swipium is built on the MCP TypeScript SDK v2 (`@modelcontextprotocol/server` 2.3.1). For
+Swipium is built on the MCP TypeScript SDK v2 (`@modelcontextprotocol/server` 2.4.0). For
 2025-era clients the move from the 1.x SDK is invisible: tool results are byte-identical and the
 schema hash is unchanged. The one `tools/list` difference is that `qa_act`'s `for.selector` schema
 is inlined instead of a `$ref`.
