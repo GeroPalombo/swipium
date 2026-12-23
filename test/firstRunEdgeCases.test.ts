@@ -12,6 +12,7 @@ const fakeHome = mkdtempSync(join(tmpdir(), 'swipium-fr-edges-home-'));
 process.env.HOME = fakeHome;
 
 const { SessionStore } = await import('../src/session/store.js');
+const { registerFirstRun } = await import('../src/tools/firstRun.js');
 const { runFirstRun } = await import('../src/firstRun/firstRunRunner.js');
 type TestNote = import('../src/session/store.js').TestNote;
 
@@ -241,4 +242,32 @@ describe('a run handed back between two screens', () => {
       expect(session.notes.at(-1)).toMatchObject({ outcome: 'blocked', required: true });
     }
   });
+});
+
+it('qa_first_run stays near SWIPIUM_MAX_WAIT_MS unless the caller sets maxDurationMs', async () => {
+  type Handler = (a: Record<string, unknown>) => Promise<{ structuredContent?: Record<string, unknown> }>;
+  let handler!: Handler;
+  const call = async (args: Record<string, unknown>) => {
+    const app = new SeededApp({ onboardingPages: 28 });
+    const root = mkdtempSync(join(tmpdir(), 'swipium-fr-edges-'));
+    roots.push(root);
+    const sessions = new SessionStore();
+    const session = sessions.create(root);
+    session.appId = APP_ID;
+    session.driver = app;
+    session.device = 'emulator-5554';
+    session.inputValues.set('SWIPIUM_TEST_EMAIL', EMAIL);
+    session.inputValues.set('SWIPIUM_TEST_PASSWORD', PASSWORD);
+    registerFirstRun({ registerTool: (_n: string, _c: unknown, h: Handler) => (handler = h) } as never, sessions);
+    return onFakeTime(() => handler({ sessionId: session.id, mode: 'continue', until: 'until_home', ...args }));
+  };
+  process.env.SWIPIUM_MAX_WAIT_MS = '30000';
+  try {
+    const short = await call({});
+    expect(short.value.structuredContent).toMatchObject({ state: 'ready', nextRecommendedTool: 'qa_first_run' });
+    expect(short.elapsedMs).toBeLessThan(30_000);
+    expect((await call({ maxDurationMs: 200_000 })).value.structuredContent).toMatchObject({ state: 'completed' });
+  } finally {
+    delete process.env.SWIPIUM_MAX_WAIT_MS;
+  }
 });

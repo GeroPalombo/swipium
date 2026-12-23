@@ -43,9 +43,15 @@ interface RunOptions {
   policy?: Record<string, unknown>;
   /** Notes an earlier run of the session left. */
   notes?: TestNote[];
+  /** A password was typed with qa_act before this run. */
+  typedByAgent?: boolean;
 }
 
-async function run(goal: TestGoal, seeded: SeededOptions, { creds = true, likelyAuth = true, policy, notes = [] }: RunOptions = {}) {
+async function run(
+  goal: TestGoal,
+  seeded: SeededOptions,
+  { creds = true, likelyAuth = true, policy, notes = [], typedByAgent }: RunOptions = {},
+) {
   app = new SeededApp(seeded);
   const root = mkdtempSync(join(tmpdir(), 'swipium-seeded-'));
   roots.push(root);
@@ -65,6 +71,7 @@ async function run(goal: TestGoal, seeded: SeededOptions, { creds = true, likely
     );
   }
   session.notes.push(...notes);
+  if (typedByAgent) sessions.markAuth(session, { loginPerformed: true, loginPerformedAt: 1 });
   const flags = resolveGoalFlags(goal);
   const job = sessions.createJob(session, 'test_this:execute');
   const args = {
@@ -262,6 +269,17 @@ describe('a submitted login nobody could confirm: CAUTION, the gate fails, and t
       }
     }
   });
+});
+
+it('a login typed with qa_act is named as not judged, never as tested', async () => {
+  const claim: TestNote = { at: 1, workflow: 'login', outcome: 'pass', source: 'qa_note', origin: 'agent' };
+  const r = await run('smoke', { start: 'home' }, { typedByAgent: true, notes: [claim] });
+  expect(r.report.scope?.text).toMatch(/^Tested: launch and first run\. Not judged: login /);
+  expect(r.report.authState).toMatch(/^login_not_checked/);
+  expect(r.outcome('first_run')?.outcome).toBe('pass');
+  const passed = await run('smoke', {}, { typedByAgent: true });
+  expect(passed.report.scope?.text).toBe('Tested: launch and login. Not covered: the rest of the app.');
+  expect(passed.report.authState).toBe('login_performed');
 });
 
 describe('onboarding length', () => {
