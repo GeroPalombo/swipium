@@ -3,8 +3,11 @@
 // Here the project is compiled into a temp outDir (never ./dist, which other tests and the
 // release build use) and spawned as `node <tmp>/dist/index.js` with the SDK's
 // StdioClientTransport. Device access is hermetic: HOME, ANDROID_HOME and PATH point at a temp
-// fake `adb` that logs every call and reports no devices. Device discovery stays ENABLED
-// (SWIPIUM_DISABLE_DEVICE_DISCOVERY unset) so qa_wait really polls adb.
+// fake `adb` that logs every call and reports no devices, and a fake `xcrun` that reports no iOS
+// simulators. Device discovery stays ENABLED (SWIPIUM_DISABLE_DEVICE_DISCOVERY unset) so qa_wait
+// really polls adb. Without the fake xcrun, a macOS host runs the real `xcrun simctl list` when a
+// session first binds the lone emulator; on a CI runner that has not used CoreSimulator yet it takes
+// 5 s to over 15 s, so the first qa_network call loses the race with this file's reply limit.
 //
 // Two protocol generations against the same binary:
 //  - 2025: the SDK Client (default `initialize` negotiation, 2025-11-25);
@@ -49,11 +52,20 @@ esac
 exit 0
 `;
 
+const FAKE_XCRUN = `#!/bin/sh
+echo "$(date +%s) $*" >> "$XCRUN_LOG"
+case "$*" in
+  "simctl list "*"--json") echo '{"devices":{}}' ;;
+esac
+exit 0
+`;
+
 /** The compiled binary + hermetic fake environment, built once for every describe below. */
 interface Fixture {
   work: string;
   entry: string;
   adbLog: string;
+  xcrunLog: string;
   project: string;
   env: Record<string, string>;
 }
@@ -83,6 +95,12 @@ function prepareFixture(): Promise<Fixture> {
     chmodSync(join(bin, 'adb'), 0o755);
     const adbLog = join(work, 'adb.log');
     writeFileSync(adbLog, '');
+    const xcrunBin = join(work, 'xcrun-bin');
+    mkdirSync(xcrunBin);
+    writeFileSync(join(xcrunBin, 'xcrun'), FAKE_XCRUN);
+    chmodSync(join(xcrunBin, 'xcrun'), 0o755);
+    const xcrunLog = join(work, 'xcrun.log');
+    writeFileSync(xcrunLog, '');
     const home = join(work, 'home');
     mkdirSync(home);
     const project = join(work, 'project');
@@ -103,11 +121,12 @@ function prepareFixture(): Promise<Fixture> {
       HOME: home,
       ANDROID_HOME: sdk,
       ANDROID_SDK_ROOT: sdk,
-      PATH: `${bin}${delimiter}${process.env.PATH ?? ''}`,
+      PATH: [bin, xcrunBin, process.env.PATH ?? ''].join(delimiter),
       ADB_LOG: adbLog,
+      XCRUN_LOG: xcrunLog,
       NODE_NO_WARNINGS: '1', // Node's own runtime warnings are not Swipium output
     };
-    return { work, entry, adbLog, project, env };
+    return { work, entry, adbLog, xcrunLog, project, env };
   })();
   return fixture;
 }
@@ -339,6 +358,19 @@ function spawnModern(f: Fixture, extraEnv: Record<string, string> = {}) {
       }
     }
   });
+  /** Which request got no reply (an approved call carries requestState) and what the server ran last. */
+  const noReply = (id: number, method: string, params: Record<string, unknown>) => {
+    const tail = (text: string) => text.trimEnd().split('\n').slice(-6).join('\n    ');
+    // The timer of a request nobody waits for can fire after afterAll removed the work dir.
+    const log = (file: string) => (existsSync(file) ? tail(readFileSync(file, 'utf8')) : '(removed)');
+    const call = params.name ? ` ${String(params.name)} ${JSON.stringify(params.arguments)}` : '';
+    return [
+      `no response to ${method} (id ${id}${params.requestState ? ', answering a consent prompt' : ''})${call}; now ${Math.floor(Date.now() / 1000)}`,
+      `  last adb calls:\n    ${log(f.adbLog)}`,
+      `  last xcrun calls:\n    ${log(f.xcrunLog)}`,
+      `  stderr:\n    ${tail(stderr.join(''))}`,
+    ].join('\n');
+  };
   const meta = (caps: Record<string, unknown>) => ({
     'io.modelcontextprotocol/protocolVersion': '2026-07-28',
     'io.modelcontextprotocol/clientInfo': { name: 'stdio-conformance-2026', version: '0' },
@@ -348,7 +380,7 @@ function spawnModern(f: Fixture, extraEnv: Record<string, string> = {}) {
   const start = (method: string, params: Record<string, unknown> = {}, caps: Record<string, unknown> = {}) => {
     const id = ++nextId;
     const reply = new Promise<RawMsg>((res, rej) => {
-      const t = setTimeout(() => rej(new Error(`no response to ${method}`)), 15_000);
+      const t = setTimeout(() => rej(new Error(noReply(id, method, params))), 15_000);
       waiters.set(id, (m) => {
         clearTimeout(t);
         res(m);
@@ -491,6 +523,8 @@ describe.skipIf(process.platform === 'win32')('stdio conformance, protocol 2026-
       expect(ask.params.message).toMatch(/network_change/);
       expect(JSON.stringify(first.result)).not.toMatch(/consentId/);
       expect(enable()).toBe(0);
+      // Binding the lone emulator looks for booted simulators too; that must hit the fake xcrun.
+      expect(readFileSync(f.xcrunLog, 'utf8')).toMatch(/simctl list devices available --json/);
       const state = first.result!.requestState;
       const done = await answer(args, state, { action: 'accept', content: { approve: true } });
       expect(done.result?.resultType).toBe('complete');

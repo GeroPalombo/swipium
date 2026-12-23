@@ -78,7 +78,7 @@ export function registerClearOverlay(server: McpServer, sessions: SessionStore):
       title: 'Clear an overlay',
       description:
         'Clear what blocks the screen (keyboard, LogBox, permission dialog, toast); strategy "auto" handles the topmost. ' +
-        'targetRef checks whether that element is still obstructed. Returns what was cleared and what remains.',
+        'Returns what was cleared and what remains.',
       inputSchema: {
         sessionId: z.string(),
         strategy: z.enum(STRATEGIES).optional().describe('default "auto"'),

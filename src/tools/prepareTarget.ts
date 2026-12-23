@@ -62,7 +62,7 @@ export function registerPrepareTarget(server: McpServer, sessions: SessionStore)
       title: 'Prepare a target device + app',
       description:
         'Prepare an Android Emulator and the app under test: bind or boot the device, Metro + adb reverse for RN/Expo, install, ' +
-        'launch, verify. One combined consent covers boot/install; long steps return a jobId. bindOnly stops after bind/boot.',
+        'launch, verify. One combined consent covers boot/install; long steps return a jobId.',
       inputSchema: {
         sessionId: z.string(),
         apk: z.string().optional(),

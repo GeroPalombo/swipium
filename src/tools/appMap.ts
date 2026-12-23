@@ -112,7 +112,7 @@ export function registerAppMap(server: McpServer, sessions: SessionStore): void 
         'SwiftUI/UIKit, Flutter), plus the latest exploration graph when sessionId is given.',
       inputSchema: {
         projectRoot: z.string().optional().describe('Default: the session or resolved project root.'),
-        sessionId: z.string().optional().describe('Adds its latest exploration graph.'),
+        sessionId: z.string().optional(),
         mode: z.enum(['static_only', 'runtime_merge', 'full']).optional().describe('static_only | runtime_merge | full (default).'),
         includeCodeIndex: z.boolean().optional().describe('Persist a code symbol index (default true).'),
         forceRescan: z.boolean().optional().describe('Re-scan even if the map is current.'),
@@ -374,10 +374,10 @@ export function registerAppMap(server: McpServer, sessions: SessionStore): void 
         'Resolve a feature (featureId, or a query like "checkout") to a test scope: code, screens, existing tests, coverage ' +
         'gaps, strategy, ranked candidates. Works without a map (code scan). Read-only.',
       inputSchema: {
-        projectRoot: z.string().optional().describe('Project root when no session exists.'),
+        projectRoot: z.string().optional(),
         sessionId: z.string().optional().describe('Adds runtime screen-graph evidence.'),
-        featureId: z.string().optional().describe('Exact map feature id (or use query).'),
-        query: z.string().optional().describe('e.g. "checkout flow".'),
+        featureId: z.string().optional(),
+        query: z.string().optional(),
         platform: z.enum(['android', 'ios']).optional(),
         includeCode: z.boolean().optional().describe('query: scan source code (default true).'),
         limit: z.number().optional().describe('Max items per list (default 8).'),
@@ -554,7 +554,7 @@ export function registerAppMap(server: McpServer, sessions: SessionStore): void 
       inputSchema: {
         projectRoot: z.string().optional(),
         sessionId: z.string().optional(),
-        note: z.string().optional().describe('A free-text user note added with user_note provenance.'),
+        note: z.string().optional().describe('Free-text note.'),
         testCases: z
           .array(
             z.object({
@@ -577,7 +577,7 @@ export function registerAppMap(server: McpServer, sessions: SessionStore): void 
             linkedScreenIds: z.array(z.string()).optional(),
           })
           .optional(),
-        environment: z.string().optional().describe("App environment, e.g. 'test' | 'staging'."),
+        environment: z.string().optional().describe('e.g. test, staging'),
         featureCoverage: z.object({ featureId: z.string(), coverage: z.enum(['none', 'partial', 'covered']) }).optional(),
       },
     },

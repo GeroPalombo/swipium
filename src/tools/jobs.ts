@@ -210,7 +210,7 @@ export function registerJobs(server: McpServer, sessions: SessionStore): void {
       title: 'Cancel a job',
       description:
         'Cancel a running background job and abort its child processes (build/boot/install/record). Returns {jobId, cancelled}; ' +
-        'cancelled:false means it already finished or is unknown. Side effects already applied are not rolled back.',
+        'cancelled:false: already finished or unknown. Side effects already applied are not rolled back.',
       inputSchema: { sessionId: z.string(), jobId: z.string() },
     },
     async ({ sessionId, jobId }) => {

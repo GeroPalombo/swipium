@@ -303,7 +303,7 @@ export function registerSnapshot(server: McpServer, sessions: SessionStore): voi
     {
       title: 'Inspect one element',
       description: 'Inspect one element: full attributes (class, ids, text, bounds, flags) of an @eN ref from the last qa_snapshot.',
-      inputSchema: { sessionId: z.string(), ref: z.string().describe('e.g. "@e3"') },
+      inputSchema: { sessionId: z.string(), ref: z.string() },
     },
     async ({ sessionId, ref }) => {
       const session = sessions.get(sessionId);

@@ -64,13 +64,13 @@ export function registerBuild(server: McpServer, sessions: SessionStore): void {
         'Failures are typed (GRADLE_FAILED, XCODEBUILD_FAILED, ...) and are not test failures.',
       inputSchema: {
         mode: z.enum(['plan', 'run']).optional(),
-        sessionId: z.string().optional().describe('Required for run (stores the build log).'),
+        sessionId: z.string().optional(),
         projectRoot: z.string().optional().describe('plan: resolve the project without a session.'),
         platform: z.enum(['android', 'ios']),
         variant: z.enum(['debug', 'release']).optional(),
         timeoutMs: z.number().optional().describe(`run: per-step timeout (default ${DEFAULT_BUILD_TIMEOUT_MS}).`),
-        consentId: z.string().optional().describe('run'),
-        approve: z.boolean().optional().describe('run'),
+        consentId: z.string().optional(),
+        approve: z.boolean().optional(),
       },
     },
     async ({ mode, sessionId, projectRoot, platform, variant, timeoutMs, consentId, approve }) => {

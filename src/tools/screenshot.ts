@@ -38,7 +38,7 @@ export function registerScreenshot(server: McpServer, sessions: SessionStore): v
         sessionId: z.string(),
         force: z.boolean().optional(),
         reason: z.string().optional().describe('What it documents (shown in qa_report).'),
-        inline: z.boolean().optional().describe('Also return the image inline (the result then has no structuredContent).'),
+        inline: z.boolean().optional().describe('The result then has no structuredContent.'),
       },
     },
     async ({ sessionId, force, reason, inline }) => {

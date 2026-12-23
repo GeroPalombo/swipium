@@ -31,12 +31,12 @@ export function registerTestThis(server: McpServer, sessions: SessionStore): voi
         'only plans, no side effects. One consent covers boot/install/build; every terminal state has a report. iOS without WDA: ' +
         'visual-only smoke.',
       inputSchema: {
-        sessionId: z.string().optional().describe('Reuse a session.'),
+        sessionId: z.string().optional(),
         projectRoot: z.string().optional(),
         mode: z
           .enum(['plan', 'execute', 'interactive'])
           .optional()
-          .describe('execute (default, job) | plan (no side effects) | interactive (until the first question).'),
+          .describe('execute (default) | plan | interactive (until the first question).'),
         goal: z
           .enum(['smoke', 'explore', 'create_automation_suite', 'release_gate', 'test_login', 'reproduce_bug'])
           .optional()
@@ -51,7 +51,7 @@ export function registerTestThis(server: McpServer, sessions: SessionStore): voi
         allowOutsideRoot: z.boolean().optional(),
         buildIfNeeded: z.boolean().optional().describe('Build from source when no artifact exists (default true).'),
         generateSuite: z.boolean().optional().describe('execute: also generate a POM suite from the run.'),
-        explore: z.boolean().optional().describe('execute: run guided exploration after the smoke.'),
+        explore: z.boolean().optional().describe('execute: explore after the smoke.'),
         stopOnNeedsInput: z.boolean().optional().describe('execute: ask for login/test data instead of testing pre-login only.'),
         waitForCompletion: z.boolean().optional().describe('execute: block until done (or timeoutMs).'),
         timeoutMs: z
@@ -60,7 +60,7 @@ export function registerTestThis(server: McpServer, sessions: SessionStore): voi
           .min(0)
           .optional()
           .describe(
-            `waitForCompletion window (default ${TEST_THIS_WAIT_DEFAULT_MS}, max ${TEST_THIS_WAIT_MAX_MS}; SWIPIUM_MAX_WAIT_MS raises both; larger values are clamped); still running after it > state:"running" + jobId, poll qa_job_status.`,
+            `waitForCompletion window (default ${TEST_THIS_WAIT_DEFAULT_MS}, max ${TEST_THIS_WAIT_MAX_MS}; clamped; SWIPIUM_MAX_WAIT_MS raises both); still running after it > state:"running" + jobId, poll qa_job_status.`,
           ),
         consentId: z.string().optional(),
         approve: z.boolean().optional(),

@@ -20,7 +20,7 @@ export function registerResolveArtifact(server: McpServer, sessions: SessionStor
         'Find the best installable build (.apk/.aab/.ipa/.app) in Gradle/Flutter/Xcode outputs. Returns ranked candidates ' +
         '(build type, installability, app id, warnings) and the paths searched. Side-effect free.',
       inputSchema: {
-        sessionId: z.string().optional().describe("Use this session's projectRoot if given."),
+        sessionId: z.string().optional(),
         projectRoot: z.string().optional().describe('Absolute path; else the usual root resolution.'),
         platform: z.enum(['android', 'ios', 'any']).optional(),
         buildType: z.enum(['debug', 'release', 'any']).optional(),

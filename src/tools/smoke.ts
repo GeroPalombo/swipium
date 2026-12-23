@@ -46,8 +46,8 @@ export function registerSmoke(server: McpServer, sessions: SessionStore): void {
         'every saved flow in .swipium/flows. Records a qa_note per workflow; call qa_report after. Needs a prepared device.',
       inputSchema: {
         sessionId: z.string(),
-        launch: z.boolean().optional().describe('Launch first (default true with an appId).'),
-        runFlows: z.boolean().optional().describe('Run saved .swipium/flows (default true).'),
+        launch: z.boolean().optional().describe('Default true with an appId.'),
+        runFlows: z.boolean().optional().describe('Default true.'),
         variables: z.record(z.string(), z.string()).optional().describe('${VAR} values for flows (over stored inputs, SWIPIUM_* env).'),
       },
     },

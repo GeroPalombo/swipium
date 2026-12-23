@@ -74,10 +74,7 @@ export function registerPrepareIosTarget(server: McpServer, sessions: SessionSto
           .enum(['auto', 'required', 'skip'])
           .optional()
           .describe('auto (default): attach WDA if reachable, else visual-only; required: fail if it cannot attach; skip: visual-only.'),
-        allowLaunchWithoutMetro: z
-          .boolean()
-          .optional()
-          .describe('Launch a debug RN/Expo .app (no embedded main.jsbundle) without a serving Metro (it will RedBox).'),
+        allowLaunchWithoutMetro: z.boolean().optional().describe('Launch a debug RN/Expo .app without Metro (will RedBox).'),
         consentId: z.string().optional(),
         approve: z.boolean().optional(),
       },

@@ -187,7 +187,7 @@ export function registerTestSuite(server: McpServer, sessions: SessionStore): vo
       inputSchema: {
         sessionId: z.string().optional(),
         projectRoot: z.string().optional(),
-        functionality: z.string().optional().describe('Only return cases under this functionality/feature.'),
+        functionality: z.string().optional(),
         status: z.enum(['active', 'draft', 'deprecated', 'blocked', 'manual_only']).optional(),
         format: z.enum(['summary', 'json', 'markdown']).optional(),
       },
