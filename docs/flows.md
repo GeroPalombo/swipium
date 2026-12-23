@@ -219,9 +219,9 @@ steps:
 | `reproduced` | `before` failed 2 of 2, with the same assertion or crash. |
 | `not_reproduced` | `before` passed 2 of 2. |
 | `fixed` | `before` was reproduced and `after` passed 3 of 3, healthy, on a version that is known to be different. |
-| `passes_now` | `after` passed 3 of 3, but the fix is not shown: no `before`, the same version, a version that can't be read, or another kind of device. The reason says which. |
-| `not_fixed` | `after` still fails the same way. |
-| `different_failure` | `after` fails in another way. |
+| `passes_now` | `after` passed 3 of 3, but the fix is not shown: no `before`, a `before` that didn't fail 2 of 2 the same way, the same version, a version that can't be read, or another kind of device. The reason says which. |
+| `not_fixed` | `after` still fails the same way, or it fails and there is no clear `before` failure to compare it with. |
+| `different_failure` | `after` fails in another way, or `before` passed and `after` fails. |
 | `flaky` | Runs of one version disagree. Repeating `after` on the same build until it passes is also `flaky`. |
 | `inconclusive` | The flow could not judge the app: a locator, the starting screen, a missing variable, the device, or the budget. |
 
@@ -235,7 +235,9 @@ steps:
 
 ### Reset
 
-`reset` applies before every repetition. `none` (default) only relaunches the app. `clear_data` deletes the app's data: `pm clear` on Android, uninstall and install of the same `.app` on a simulator. Swipium copies and checks the `.app` before it uninstalls anything. The iOS Keychain can survive a reinstall; if the app then opens already logged in, the run is `inconclusive`, and logging out in `teardown` solves it. `clear_data` is refused for React Native and Expo debug builds, because it can lose the JS bundle connection.
+`reset` applies before every repetition. `none` (default) only relaunches the app. `clear_data` deletes the app's data: `pm clear` on Android, uninstall and install of the same `.app` on a simulator. Swipium copies and checks the `.app` before it uninstalls anything. The iOS Keychain can survive a reinstall; if the app then opens already logged in, the run is `inconclusive`, and logging out in `teardown` solves it. `clear_data` is refused with `BUNDLE_LOSS_REFUSED` for React Native and Expo debug builds that load their code from Metro, because the app can be left without a bundle: use `none` with a log out in `teardown`, or test a release build. It is also refused (`UNSAFE_ACTION_REFUSED`) when the installed app can't be read, and for iOS system apps.
+
+A fix check needs the UI tree, so an iOS Simulator without WebDriverAgent is refused with `BACKEND_UNSUPPORTED`.
 
 One consent (`flow_proof_run`) covers the whole phase: restarts, data deletion, repetitions, and the flow's mutating steps.
 
@@ -251,7 +253,9 @@ A version that can't be read gives `passes_now`, never `fixed`.
 
 `.swipium/proofs/<proofId>.json` keeps the flow, its hash, versions, results, and evidence links, so `after` works after a server restart. Variable values are never saved: send `variables` again or use `SWIPIUM_*`. If a non-secret value changed between phases, the result warns. The file is local and can be edited. It avoids mistakes; it is not a signature. `swipium gc` does not delete it, but old sessions, and the screenshots in them, do expire. `.swipium/` is git-ignored.
 
-The report has a Before / After block with the evidence, and `prMarkdownUri` holds the text for a pull request. Read the flow and its final check before you trust the result: a check that doesn't describe the bug proves nothing about it.
+The report has a Before / After block with the evidence, and `prMarkdownUri` holds the text for a pull request. Read the flow and its final check before you trust the result: a check that doesn't describe the bug proves nothing about it. In `report.json` the block is `fixChecks`.
+
+The state is also the flow's outcome in the session, so it reaches the release gate: `fixed` and `passes_now` count as a pass; `reproduced`, `not_fixed`, `different_failure` and `flaky` as a failure; `inconclusive` is `blocked` and `not_reproduced` is `skipped`. Each fix check has one outcome, and the latest phase run in that session replaces it.
 
 With `issueId`, a `fixed` result marks that [issue](tools.md#qa_issue_log) fixed and verified. Without it, the issue log is not touched.
 

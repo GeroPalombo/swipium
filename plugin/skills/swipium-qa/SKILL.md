@@ -23,6 +23,20 @@ Ask the user only on needs_input or consent; otherwise keep going. `qa_status {s
 - One feature: `qa_test_feature {feature:"<name>", mode:"execute"}`, then the same loop.
 - One bug: `qa_test_this {goal:"reproduce_bug", goalText:"<steps and symptom>", waitForCompletion:true}`. Record what you find with `qa_note {outcome:"fail", ...}`: a pass/fail note takes its own checkpoint screenshot (outside the screenshot budget), so no separate qa_screenshot is needed.
 
+## Check a fix
+
+A fix check runs one flow on the build with the bug and on the changed one. Write a flow whose first step is `assertVisible` or `waitForVisible` for the starting screen, and which has another one after the last action for the result the bug prevents. If the bug is a missing control, assert it before the tap: a failed tap is inconclusive. Secrets go in as ${SWIPIUM_TEST_PASSWORD}.
+
+1. With the broken build installed: `qa_flow_run {sessionId, flowYaml, prove:"before", reset:"clear_data"}`. Poll the job; you want state `reproduced`. Keep the proofId.
+2. Change the code, build and install the app.
+3. `qa_flow_run {sessionId, proofId, prove:"after"}`, without a flow. Poll again.
+
+If the code is already changed, run `after` first with the flowYaml, then `before` with its proofId on an older build that has the bug. Ask the user for that build; without one the result stays `passes_now`.
+
+Say "fixed" only when state is `fixed`. For `passes_now`, say that the flow passes and give the reason the fix is not shown. For any other state, relay it with its reason. Never say the check proves the cause: it compares two versions of the app.
+
+`reset:"clear_data"` deletes the app data before each run and is refused (BUNDLE_LOSS_REFUSED) for RN/Expo debug builds that load their code from Metro: use `reset:"none"` and log out in `teardown`, or test a release build. iOS needs WebDriverAgent.
+
 ## Batching
 
 Batch known steps: when you already know 3 or more steps (tap, type, assert), run them in one qa_flow_run {sessionId, flowYaml} call instead of one qa_act per step. Example flowYaml:
