@@ -70,6 +70,18 @@ export const FIX_CHECK =
   'app connected to it. It is refused for Expo development builds: use `reset:"none"` and log out in `teardown`. ' +
   'iOS needs WebDriverAgent.';
 
+export const CLAIMS =
+  'Relay the `Tested: ... Not covered: ...` line of the report with the verdict. SHIP covers only what is listed after ' +
+  '`Tested`: never say that anything else works. `Not judged` and agent notes are not passes.\n\n' +
+  '`REQUIRED_FLOW_NOT_PASSED`: the login or first run was tried and did not get through, so the release gate fails. Tell the ' +
+  'user where it stopped, with the evidence and the `do:` step. It can be the app, but also the backend, the network, the ' +
+  'test account or a screen Swipium could not read: do not call it an app bug until that is checked.';
+
+export const FIRST_RUN =
+  'To get past a login or onboarding by hand: `qa_first_run {sessionId, mode:"continue", until:"until_home"}` on a prepared ' +
+  'device. state `ready` means it paused, not that it finished: call it again with the same arguments until the state is ' +
+  'another one. Stopping early leaves the first run as not passed.';
+
 export const SKILL_MD = `---
 name: ${SKILL_NAME}
 description: ${SKILL_DESCRIPTION}
@@ -85,6 +97,10 @@ Swipium is an MCP server that tests mobile apps on local Android Emulators and i
 ${LOOP_STEPS.map((s, i) => `${i + 2}. ${s}`).join('\n')}
 
 Ask the user only on needs_input or consent; otherwise keep going. \`qa_status {sessionId}\` returns the single next call when you are unsure.
+
+## What you may claim
+
+${CLAIMS}
 
 ## One feature or one bug
 
@@ -102,6 +118,10 @@ ${BATCHING}
 ## Credentials
 
 ${CREDENTIALS}
+
+## Login and onboarding
+
+${FIRST_RUN}
 
 ## App control
 
@@ -121,7 +141,7 @@ If setup returns NO_ARTIFACT, WebDriverAgent is not installed: ask the user to r
 
 After a clean run, \`qa_generate {sessionId, target:"flow", save:true}\` writes a replayable .swipium/flows/*.yaml (without save:true it only returns the draft) and \`qa_suite_generate {sessionId}\` merges test cases into .swipium/test-suite.json.
 
-With \`SWIPIUM_TOOLS=core\`, qa_flow_check, qa_network, qa_suite_generate and qa_suite_lint are hidden; they need \`SWIPIUM_TOOLS=all\` (the default). Under core, validate a flow with \`qa_flow_run {mode:"plan", flowYaml}\` instead of qa_flow_check.
+With \`SWIPIUM_TOOLS=core\`, qa_first_run, qa_flow_check, qa_network, qa_suite_generate and qa_suite_lint are hidden; they need \`SWIPIUM_TOOLS=all\` (the default). Under core, validate a flow with \`qa_flow_run {mode:"plan", flowYaml}\` instead of qa_flow_check.
 
 ## CI
 

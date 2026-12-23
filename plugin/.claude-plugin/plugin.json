@@ -1,7 +1,7 @@
 {
   "name": "swipium",
   "version": "2.6.0",
-  "description": "Mobile QA on local Android Emulators and iOS Simulators: autopilot tests, evidence, reports. The Swipium MCP server plus the swipium-qa skill.",
+  "description": "Mobile testing MCP server for coding agents: QA apps on a local Android Emulator or iOS Simulator. Includes the swipium-qa skill.",
   "author": {
     "name": "Swipium",
     "url": "https://swipium.com"
