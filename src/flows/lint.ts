@@ -24,7 +24,7 @@ const MUTATING = new Set<FlowStep['kind']>(['networkOffline', 'networkOnline', '
  *  credential word (hunter2Password, my_api_key, sk-secret-123), or a `password: x` / `token=x`
  *  pair. Sentences ("secret santa") and words that merely contain a short one ("hotpot" holds
  *  "otp") are ordinary text. */
-function looksLikeInlineSecret(value: string): boolean {
+export function looksLikeInlineSecret(value: string): boolean {
   if (/\b(?:password|passwd|secret|token|otp|api[_-]?key)\s*[:=]/i.test(value)) return true;
   if (/\s/.test(value.trim())) return false;
   const segs = nameSegments(value);

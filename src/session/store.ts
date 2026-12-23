@@ -149,6 +149,9 @@ export interface TestNote {
   origin?: NoteOrigin;
   /** A flow note whose verdict came from a visual step (assertImage / assertOcrText / assertDiff). */
   visualStep?: boolean;
+  /** The final state of a fix check (.swipium/proofs/<id>.json). One note per check: it is replaced
+   *  when the other phase runs, never folded into the issue ledger or the suite. */
+  proofId?: string;
   /** Steps this outcome covers: session.steps indexes [from, to] (inclusive), when known. */
   stepRange?: [number, number];
   /** The checkpoint screenshot Swipium captured for this note (artifact kind 'checkpoint'). */

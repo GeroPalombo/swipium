@@ -143,6 +143,7 @@ Do not retry any of them without asking the user. Every consent refusal carries 
 | `screen_record` | Medium | `qa_screen_record start` |
 | `ocr_run` | Medium | `qa_visual find_text` |
 | `flow_mutation_run` | High with a script seed; medium with another seed, a network toggle, a variable `openUrl`, or an OCR provider; low when `restartApp` is the only mutating step | `qa_flow_run`, and `qa_generate target:"suite" replay:"same_session"` when a replayed flow has seed, network, or variable `openUrl` steps |
+| `flow_proof_run` | High with `reset:"clear_data"`; otherwise the flow's own risk, low at least | `qa_flow_run` with `prove`, once per phase. It can run seed commands, so pre-approving it needs `SWIPIUM_CONSENT_PREAPPROVE_RUN_CODE=1` |
 | `destructive_ui_candidate` | High | `qa_explore safeMode:"approved_destructive_candidate"` |
 | `suite_fresh_state_replay` | Highest of its prepare and teardown steps | `qa_generate target:"suite" replay:"fresh_state"` |
 | `automation_project_write` | Medium | `qa_generate target:"appium" integrateIntoProject:true` |

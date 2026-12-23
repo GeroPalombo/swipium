@@ -60,6 +60,7 @@ import { wdaRecommendations, wdaTimingSummary } from '../lib/wdaTune.js';
 import { automationReadinessForSession, orderReadinessLabels, readinessForSession } from '../report/readiness.js';
 import type { ReadinessLabel } from '../report/readiness.js';
 import { deriveQaLevel } from '../report/qaLevel.js';
+import { sessionFixChecks } from '../proof/render.js';
 import { buildRunTestCatalog } from '../report/testCatalog.js';
 import { evidenceTaxonomyForNotes } from '../report/evidence.js';
 import { buildAppMap } from '../appMap/build.js';
@@ -119,6 +120,8 @@ export interface ReportOptions {
   /** The job generating this report (qa_test_this, qa_test_feature): it is running by definition,
    *  so it never marks its own report partial. */
   excludeJobId?: string;
+  /** Leave the persistent suite, the issue ledger and the app map alone (a fix check's own report). */
+  skipFold?: boolean;
 }
 
 export interface ReportResult {
@@ -724,14 +727,16 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
   // ledger or the app map again (duplicate run history, duplicate issue events). The key is computed
   // from the run's content, not a counter: the report's own artifact saves persist the session too.
   const foldKey = runFoldKey(session);
+  // A fix check writes to the issue ledger only for the issue it was given (src/proof/tool.ts).
+  const foldNotes = notes.filter((n) => !n.proofId);
   const previousFold = session.lastFoldKey === foldKey ? lastFoldedReport(session) : undefined;
   if (previousFold) {
     persistentSuite = (previousFold.persistentSuite as Record<string, unknown> | null | undefined) ?? null;
     if (typeof previousFold.persistentSuiteWarning === 'string') suiteWarning = previousFold.persistentSuiteWarning;
-  } else
+  } else if (!options.skipFold)
     try {
       const now = new Date().toISOString();
-      const hasKnowledge = session.recordedActions.length > 0 || notes.length > 0 || !!session.exploration;
+      const hasKnowledge = session.recordedActions.length > 0 || foldNotes.length > 0 || !!session.exploration;
       // Actions/exploration recorded on a fatal error surface (RedBox, crash) are not app
       // knowledge; only the recorded outcomes are folded into the canonical suite then.
       const fatalSurface = nativeHealth === 'error' || appHealth === 'error';
@@ -741,7 +746,7 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
           pom,
           appId: appId ?? undefined,
           fixtures: session.fixtures,
-          notes: session.notes,
+          notes: foldNotes,
           exploration: fatalSurface ? undefined : session.exploration,
           platforms: casePlatformsFor(session), // the observed platform, not a default "android"
           source: 'report',
@@ -800,6 +805,7 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
   } catch {
     /* best-effort */
   }
+  const fixChecks = sessionFixChecks(session.root, notes);
   const report = {
     schemaVersion: 2,
     sessionId: session.id,
@@ -898,6 +904,7 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
     ),
     // The step timeline (already secret-safe in the store; the whole report is redacted again below).
     steps: (session.steps ?? []).map((st) => ({ ...st })),
+    ...(fixChecks.length ? { fixChecks } : {}),
     outcomeTally,
     categoryTally,
     outcomeByCategory,
@@ -952,7 +959,7 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
   if (previousFold) {
     for (const k of ['issues', 'issuesMarkdown', 'issueRecurrences', 'issueMetrics'] as const)
       if (previousFold[k] !== undefined) (report as Record<string, unknown>)[k] = previousFold[k];
-  } else
+  } else if (!options.skipFold)
     try {
       const platform: IssuePlatform = driver instanceof WdaDriver ? 'ios' : driver ? 'android' : 'unknown';
       const environment: IssueEnvironment =
@@ -974,7 +981,7 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
         logUri: f.logUri,
         failureCode: f.failureCode,
       }));
-      const bridgeNotes: BridgeNote[] = notes.map((n) => ({
+      const bridgeNotes: BridgeNote[] = foldNotes.map((n) => ({
         workflow: n.workflow,
         outcome: n.outcome,
         category: n.category,
@@ -1068,7 +1075,7 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
     } catch {
       /* best-effort: issue ledger is additive, never blocks the report */
     }
-  if (session.lastFoldKey !== foldKey) {
+  if (!options.skipFold && session.lastFoldKey !== foldKey) {
     session.lastFoldKey = foldKey;
     sessions.persist(session);
   }
