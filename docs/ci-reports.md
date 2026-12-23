@@ -604,16 +604,29 @@ and the app gets 20 s to leave the form.
 | --- | --- | --- |
 | Reached the home, or left the login | `pass` | passes |
 | Still on the login after 20 s (dead button, endless spinner, server error), back on it, or its button stays disabled with the form filled in | `blocked`, required | **fails** |
-| A first-run control that changes nothing, or the time or step cap | `blocked`, required | **fails** |
+| A first-run control that changes nothing, onboarding screens that go round in a circle, the time or step cap (30 steps), or a `qa_first_run` call that paused and was not continued | `blocked`, required | **fails** |
+| The screen could not be read after submitting (it never stops moving, or the device stopped answering), or the run broke there | `blocked`, required, `mcp_limitation` | **fails** |
 | The app closed on the way | `blocked`, required, plus a crash finding | **fails** |
 | No credentials, a one-time code or PIN, rejected credentials, a screen that waits for an answer | `blocked`, `missing_test_data` | passes |
-| A permission prompt, a paywall, an alert, an unknown screen or one without a readable UI tree; the session budget ran out | `blocked` | passes |
+| A permission prompt, a paywall, an alert, an unknown screen, a web view with nothing to read in place of a native login, another app in front, an error with a retry button on a screen past the login; the session budget ran out | `blocked` | passes |
 | Creating an account was refused (production-like environment) | `skipped` | passes |
 
 Every one of these but a pass is release risk `caution` at least. A required result is never recorded
 as `fail`: Swipium can't tell a broken button from a backend that is down, so the report shows the
 evidence and says what to check. Swipium knows credentials were rejected only when the app says so on
-screen: a message shown in an Android toast can't be read, and reads as a stuck login.
+screen, in English: a message in another language, or in an Android toast (which can't be read),
+reads as a stuck login and fails the gate. The reason then names rejected test credentials as a
+possible cause, so check the test account before looking for a bug.
+
+**"Could not read the screen after submitting"** is not an app bug. On Android, `uiautomator` can't
+read a screen that never stops moving, and an endless spinner looks the same as a healthy home with a
+looping animation, so Swipium doesn't let the gate pass on either. Set `SWIPIUM_ANDROID_DUMPER=agent`
+in the server env, which reads such screens (see [configuration](configuration.md)), turn the looping
+animation off in the test build, or check the device connection, then re-run. On iOS, check that
+WebDriverAgent still answers.
+
+A login typed with `qa_act` has no result of its own. The report says `Not judged: login`, and a
+`qa_note` about it is listed as an agent note.
 
 To go back to a warning:
 

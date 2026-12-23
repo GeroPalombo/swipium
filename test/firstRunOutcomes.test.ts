@@ -349,6 +349,10 @@ describe('reportScope', () => {
     expect(reportScope([n('pay', 'fail', 'flow'), ...['a', 'b', 'c', 'd', 'e', 'f'].map((f) => n(f, 'pass', 'flow'))]).text).toBe(
       'Tested: flow "a", flow "b", flow "c", flow "d", flow "e" and 1 more. Tried, did not pass: flow "pay". Not covered: the rest of the app.',
     );
+    expect(reportScope([n('launch_smoke', 'pass', 'smoke'), n('login', 'pass', 'agent')], 0, true).text).toBe(
+      'Tested: launch. Not judged: login (a password was typed, but Swipium did not check the result). Not covered: the rest of the app. Agent notes, not checked by Swipium: login.',
+    );
+    expect(reportScope([n('launch_smoke', 'pass', 'smoke'), n('login', 'pass', 'first_run')], 0, true).notJudged).toEqual([]);
     expect(reportScope([n('constructor', 'pass', undefined)]).tested).toEqual(['constructor']);
   });
 });

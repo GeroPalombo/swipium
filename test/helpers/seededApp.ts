@@ -70,6 +70,19 @@ export interface SeededOptions {
   picturePages?: boolean;
   /** A two-step field shows the wait as text only, forever: no spinner, no control. */
   stuckText?: string;
+  /** Once a login was submitted the UI tree can't be read: an animation that never goes idle. `ms`:
+   *  for this long; without it, for good. */
+  unreadable?: { ms?: number };
+  /** Onboarding pages wrap around after this many and never end. */
+  carousel?: number;
+  /** Onboarding pages differ only in a sentence longer than a signature label. */
+  longTips?: boolean;
+  /** The form is a web page, and the page goes blank after the submit. */
+  webForm?: boolean;
+  /** The tap on the login button never gets an answer from the device. */
+  submitTapFails?: boolean;
+  /** The dialog's only button does nothing. */
+  dialogStuck?: boolean;
 }
 
 const F = {
@@ -87,6 +100,7 @@ const label = (text: string, y: number): NodeSpec => ({
   clickable: false,
 });
 const progress: NodeSpec = { cls: 'android.widget.ProgressBar', bounds: [500, 760, 580, 840], clickable: false };
+const WEB_VIEW: NodeSpec = { cls: 'android.webkit.WebView', bounds: [0, 0, 1080, 1900], clickable: false };
 const inside = (r: Rect, x: number, y: number) => x >= r[0] && x < r[2] && y >= r[1] && y < r[3];
 
 const BROWSER = 'com.android.chrome';
@@ -174,7 +188,9 @@ export class SeededApp extends FakeDriver {
       case 'login':
       case 'signup': {
         const signup = this.screen === 'signup';
+        if (this.o.webForm && this.submissions.length) return [WEB_VIEW];
         return [
+          ...(this.o.webForm ? [WEB_VIEW] : []),
           label(signup ? 'Create account' : 'Log in', 100),
           ...(this.step !== 'password' ? [this.field('email', 'Email')] : []),
           ...(this.o.extraFieldAfterEmail && this.values.email
@@ -203,7 +219,8 @@ export class SeededApp extends FakeDriver {
         ];
       case 'onboarding':
         return [
-          label(this.o.picturePages ? 'Get more done' : `Tip ${this.page + 1}: get more done`, 100),
+          label(this.o.picturePages || this.o.longTips ? 'Get more done' : `Tip ${this.page + 1}: get more done`, 100),
+          ...(this.o.longTips ? [label(`This is tip ${this.page + 1}, told in a sentence that is far too long`, 200)] : []),
           { text: 'Next', bounds: F.submit },
         ];
       case 'home':
@@ -315,7 +332,7 @@ export class SeededApp extends FakeDriver {
       return;
     }
     if (this.dialog) {
-      if (inside(F.action, x, y)) this.dialog = undefined;
+      if (inside(F.action, x, y) && !this.o.dialogStuck) this.dialog = undefined;
       return;
     }
     if (this.screen === 'login' || this.screen === 'signup') {
@@ -324,6 +341,7 @@ export class SeededApp extends FakeDriver {
       else if (pw !== F.password && inside(F.password, x, y)) this.focused = undefined;
       else if (inside(pw, x, y) && this.step !== 'email') this.focused = 'password';
       else {
+        if (inside(F.submit, x, y) && this.o.submitTapFails) throw new Error('adb shell input timed out');
         if (inside(F.submit, x, y) && !this.greyedOut) this.submit();
         else if (this.o.extras?.some((e) => e.clickable !== false && inside(e.bounds, x, y))) this.screen = 'custom';
         return;
@@ -331,7 +349,8 @@ export class SeededApp extends FakeDriver {
       this.ime = true;
     } else if (this.screen === 'onboarding' && inside(F.submit, x, y)) {
       if (this.o.onboardingDead) return;
-      if (++this.page >= (this.o.onboardingPages ?? 1)) this.screen = 'home';
+      if (this.o.carousel) this.page = (this.page + 1) % this.o.carousel;
+      else if (++this.page >= (this.o.onboardingPages ?? 1)) this.screen = 'home';
     } else if (this.screen === 'home' && inside(F.action, x, y)) {
       if (this.o.crashOnDetails) this.crash();
       else this.screen = 'details';
@@ -380,9 +399,15 @@ export class SeededApp extends FakeDriver {
     if (this.inBrowser) return `${BROWSER}/.CustomTabActivity`;
     return this.launcher ? 'com.google.android.apps.nexuslauncher/.NexusLauncherActivity' : `${APP_ID}/.MainActivity`;
   }
-  override async dumpXml() {
+  override async dumpXml(opts?: { timeoutMs?: number }) {
     this.rec('dumpXml');
     await latency();
+    const sent = this.submissions.find((x) => x.kind === 'login')?.at;
+    if (this.o.unreadable && sent !== undefined && Date.now() - sent < (this.o.unreadable.ms ?? Infinity)) {
+      // uiautomator waits this long for a screen that never goes idle.
+      await new Promise<void>((done) => setTimeout(done, Math.min(12_000, opts?.timeoutMs ?? 12_000)));
+      throw new Error('uiautomator dump failed after 1 attempt(s): ERROR: could not get idle state.');
+    }
     return this.render();
   }
   override async screenshot() {

@@ -9,6 +9,8 @@ export interface ReportScope {
   notPassed: string[];
   /** Workflows only an agent note speaks for. */
   agentNotes: string[];
+  /** Done in the run, with a result Swipium did not check. */
+  notJudged: string[];
   text: string;
 }
 
@@ -29,8 +31,9 @@ function list(names: string[]): string {
   return all.length < 2 ? (all[0] ?? '') : `${all.slice(0, -1).join(', ')} and ${all.at(-1)}`;
 }
 
-/** `notes`: the outcomes that count (latestAttempts). `screensExplored`: guided exploration, if any. */
-export function reportScope(notes: ScopeNote[], screensExplored = 0): ReportScope {
+/** `notes`: the outcomes that count (latestAttempts). `screensExplored`: guided exploration, if any.
+ *  `passwordTyped`: a password went into the app (by qa_act or a first run). */
+export function reportScope(notes: ScopeNote[], screensExplored = 0, passwordTyped = false): ReportScope {
   const isAgent = (n: ScopeNote) => n.source === 'qa_note' || n.origin === 'agent';
   const own = notes.filter((n) => !isAgent(n) && n.origin !== 'explore' && n.origin !== 'flow_note');
   const name = (n: ScopeNote) =>
@@ -46,13 +49,17 @@ export function reportScope(notes: ScopeNote[], screensExplored = 0): ReportScop
   }
   if (screensExplored > 0) tested.push(`${screensExplored} explored screen${screensExplored === 1 ? '' : 's'}`);
   const agentNotes = uniq(notes.filter((n) => isAgent(n) && n.outcome !== 'not_applicable').map((n) => n.workflow));
+  // Only a first run judges a login. One typed with qa_act has no result: say so, don't leave it out.
+  const judged = notes.some((n) => n.origin === 'first_run' && (n.workflow === 'login' || n.workflow === 'create_account'));
+  const notJudged = passwordTyped && !judged ? [NAMES.login] : [];
   const text = [
     `Tested: ${tested.length ? list(tested) : 'nothing'}.`,
     notPassed.length ? `Tried, did not pass: ${list(notPassed)}.` : '',
+    notJudged.length ? 'Not judged: login (a password was typed, but Swipium did not check the result).' : '',
     'Not covered: the rest of the app.',
     agentNotes.length ? `Agent notes, not checked by Swipium: ${list(agentNotes)}.` : '',
   ]
     .filter(Boolean)
     .join(' ');
-  return { tested, notPassed, agentNotes, text };
+  return { tested, notPassed, agentNotes, notJudged, text };
 }
