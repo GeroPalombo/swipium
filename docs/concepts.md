@@ -206,7 +206,7 @@ Swipium drives iOS Simulators in one of two modes.
 | **Structured (WDA)** | WebDriverAgent is reachable and attached. | `qa_snapshot`, `qa_act` by `@eN` ref, text, id, or native selector (`accessibility id`, `name`, `predicate string`, `class chain`), structured flows. |
 | **Visual-only** | No reachable WDA. | `qa_screenshot`, `qa_visual` (assert, baseline, diff, OCR, image find), coordinate taps through `idb` when it is installed, flows in `mode: visual` or `auto`. `qa_snapshot`, `qa_act`, and structured flows return `BACKEND_UNSUPPORTED`. |
 
-`qa_test_this` and `qa_prepare_ios_target` (`attachWda:"auto"`) fall back to visual-only automatically, with a recorded workaround, unless WDA was explicitly required. `qa_orientation`, `qa_geolocation`, and `qa_network` are not available on iOS in either mode.
+`qa_test_this` and `qa_prepare_ios_target` (`attachWda:"auto"`) fall back to visual-only automatically, with a recorded workaround, unless WDA was explicitly required. Swipium doesn't install WDA: see [WebDriverAgent](requirements.md#webdriveragent-ios) for the one-time install and the `qa_wda` calls that start it. `qa_orientation`, `qa_geolocation`, and `qa_network` are not available on iOS in either mode.
 
 - **Artifacts**: only simulator `.app` bundles install. A `.ipa` targets a real device and is refused with `IPA_NEEDS_REAL_DEVICE`.
 - **System alerts**: WDA's page source describes the app, so a SpringBoard permission alert used to be invisible. Swipium's default WDA settings include `respectSystemAlerts:true`, so the alert and its buttons appear in the snapshot (overlay `permission_dialog`) and the app controls under it are not offered as tappable. Set it to `false` in `ios.wda.settings` to turn this off; older WDA builds ignore it.

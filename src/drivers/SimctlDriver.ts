@@ -102,7 +102,7 @@ export async function resolveSimulatorScale(
 
 const UNSUPPORTED =
   'not supported on the visual-only iOS simulator backend. ' +
-  'Attach WebDriverAgent with qa_wda for structured tap/type/snapshot, or use qa_ios plus qa_visual mode:"assert" for visual checks.';
+  'Start WebDriverAgent with qa_wda setup, then qa_wda attach, for structured tap/type/snapshot, or use qa_ios plus qa_visual mode:"assert" for visual checks.';
 
 export class SimctlDriver implements Driver {
   readonly kind = 'simulator' as const;

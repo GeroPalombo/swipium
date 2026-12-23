@@ -14,6 +14,7 @@ import { dirname, resolve } from 'node:path';
 
 import { TOOL_NAMES, PROMPT_NAMES, SWIPIUM_VERSION } from '../version.js';
 import { VERIFY_CHILD_FLAG } from './main.js';
+import { platformLines, platformStatus, type DoctorResult, type PlatformStatus } from './platformStatus.js';
 
 const SELF = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'index.js');
 
@@ -26,8 +27,9 @@ export const VERIFY_USAGE = `Usage: swipium verify [--json] [--verbose]
        swipium doctor [--json] [--verbose]   (alias)
   Start the server over stdio (as an MCP client would), list its tools and prompts, and run qa_doctor.
   --json      print a machine-readable verdict on stdout (ok, status, version, tool count, schema
-              hash, missing tools and prompts, warnings) instead of the text summary
-  --verbose   also print the server's own log lines (stderr); they are printed on failure anyway
+              hash, missing tools and prompts, platforms, warnings) instead of the text summary
+  --verbose   also print the server's own log lines (stderr; printed on failure anyway) and every
+              failed qa_doctor check, including those of a platform you don't use
   -h, --help  show this help
   Exit status: 0 OK, 1 the server did not start, tools are missing, qa_doctor errored, or the
   Node.js runtime is unsupported (failed qa_doctor checks are listed either way), 2 unknown option.
@@ -39,6 +41,7 @@ interface DoctorCheck {
   optional?: boolean;
   detail?: string;
   fix?: string;
+  platform?: string;
 }
 
 /** The verdict `swipium verify --json` prints. */
@@ -52,8 +55,10 @@ export interface VerifyResult {
   prompts: { count: number; expected: number; missing: string[]; names: string[] };
   schemaHash: string;
   doctor: { ran: boolean; ready?: boolean };
-  /** Failed required qa_doctor checks. */
-  warnings: { name: string; detail: string; fix?: string }[];
+  /** What each platform can do here (absent when qa_doctor gave no per-platform verdict). */
+  platforms?: PlatformStatus;
+  /** Failed required qa_doctor checks, of every platform. */
+  warnings: { name: string; detail: string; fix?: string; platform?: string }[];
   /** Why verify failed (absent when ok). */
   error?: string;
 }
@@ -134,14 +139,21 @@ export async function collectVerify(
     try {
       const d = await client.callTool({ name: 'qa_doctor', arguments: {} });
       result.doctor.ran = !d.isError;
-      const sc = d.structuredContent as { schemaHash?: string; ready?: boolean; checks?: DoctorCheck[] } | undefined;
+      const sc = d.structuredContent as (DoctorResult & { schemaHash?: string; ready?: boolean; checks?: DoctorCheck[] }) | undefined;
       if (sc?.schemaHash) result.schemaHash = sc.schemaHash;
       if (typeof sc?.ready === 'boolean') result.doctor.ready = sc.ready;
+      const platforms = platformStatus(sc);
+      if (platforms) result.platforms = platforms;
       failedChecks = (sc?.checks ?? []).filter((c) => c && c.ok === false && !c.optional);
     } catch {
       /* doctor failure is reported below */
     }
-    result.warnings = failedChecks.map((c) => ({ name: c.name ?? 'unknown', detail: c.detail ?? '', ...(c.fix ? { fix: c.fix } : {}) }));
+    result.warnings = failedChecks.map((c) => ({
+      name: c.name ?? 'unknown',
+      detail: c.detail ?? '',
+      ...(c.fix ? { fix: c.fix } : {}),
+      ...(c.platform ? { platform: c.platform } : {}),
+    }));
 
     // An unsupported Node runtime (node check fails) is a verify failure; other failed required
     // doctor checks (adb, xcodebuild, devices...) are warnings.
@@ -163,14 +175,21 @@ export async function collectVerify(
   return { result, childLog };
 }
 
-/** The human-readable verdict lines. */
-export function formatVerifyText(r: VerifyResult): string {
+/** The human-readable verdict lines. When one platform works, the failed checks of the other are not
+ *  this user's problem: its status line says it is not set up, and --verbose lists the checks. */
+export function formatVerifyText(r: VerifyResult, verbose = false): string {
   // The server did not start, or tools are missing: nothing else is worth listing.
   if (r.error && (!r.tools.count || r.tools.missing.length)) return `❌ verify FAILED: ${r.error}\n`;
-  const head = r.status === 'ok' ? '✅ verify OK' : r.status === 'warnings' ? '⚠ verify OK with warnings' : '❌ verify FAILED';
+  const unusedPlatform = (w: { platform?: string }): boolean => !!r.platforms && r.doctor.ready === true && !!w.platform;
+  const relevant = r.warnings.filter((w) => !unusedPlatform(w));
+  const hidden = verbose ? 0 : r.warnings.length - relevant.length;
+  const green = r.ok && r.doctor.ready !== false && !relevant.length;
+  const head = green ? '✅ verify OK' : r.ok ? '⚠ verify OK with warnings' : '❌ verify FAILED';
   const lines = [
     `${head}: server starts, ${r.tools.count} tools inject (all ${r.tools.expected} expected present), schema ${r.schemaHash}, qa_doctor ${r.doctor.ran ? 'ran' : 'ERRORED'}${r.doctor.ready === false ? ' (environment NOT ready)' : ''}.`,
-    ...r.warnings.map((w) => `  [fail] ${w.name}: ${w.detail}${w.fix ? ` -> ${w.fix}` : ''}`),
+    ...(r.platforms ? platformLines(r.platforms, false).map((l) => `  ${l}`) : []),
+    ...(verbose ? r.warnings : relevant).map((w) => `  [fail] ${w.name}: ${w.detail}${w.fix ? ` -> ${w.fix}` : ''}`),
+    ...(hidden ? [`  (run with --verbose for what ${r.platforms?.android.status === 'not_ready' ? 'Android' : 'iOS'} still needs)`] : []),
     `tools: ${r.tools.names.join(', ')}`,
     r.prompts.missing.length
       ? `⚠ prompts: ${r.prompts.count}/${r.prompts.expected} present (missing: ${r.prompts.missing.join(', ')})`
@@ -187,22 +206,29 @@ export function formatVerifyJson(r: VerifyResult): string {
   return `${JSON.stringify({ ...rest, tools: toolSummary, prompts: promptSummary }, null, 2)}\n`;
 }
 
-export async function runVerify(args: string[] = [], server?: VerifyServer): Promise<void> {
+/** Runs verify, prints the verdict and sets the exit status. `format` replaces the text verdict
+ *  (`init --apply` prints a shorter one). Returns the verdict, or undefined when verify did not run. */
+export async function runVerify(
+  args: string[] = [],
+  server?: VerifyServer,
+  format: (r: VerifyResult) => string = (r) => formatVerifyText(r, args.includes('--verbose')),
+): Promise<VerifyResult | undefined> {
   const parsed = parseVerifyArgs(args);
   if (parsed.help) {
     process.stdout.write(VERIFY_USAGE);
-    return;
+    return undefined;
   }
   if (parsed.error) {
     process.stderr.write(`swipium verify: ${parsed.error}\n\n${VERIFY_USAGE}`);
     process.exitCode = 2;
-    return;
+    return undefined;
   }
   const { result, childLog } = await collectVerify(server);
   // The server's own log lines: noise on success, the first thing to read on failure.
   if (childLog.trim() && (parsed.verbose || !result.ok)) {
     process.stderr.write(`--- swipium server stderr ---\n${childLog}${childLog.endsWith('\n') ? '' : '\n'}--- end of server stderr ---\n`);
   }
-  process.stdout.write(parsed.json ? formatVerifyJson(result) : formatVerifyText(result));
+  process.stdout.write(parsed.json ? formatVerifyJson(result) : format(result));
   if (!result.ok) process.exitCode = 1;
+  return result;
 }

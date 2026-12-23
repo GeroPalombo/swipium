@@ -140,7 +140,7 @@ A missing variable is not locator drift, so the failure does not point at `qa_fl
 
 **Secret names**: a variable name is split into parts (on `_`, `-`, digits, and camelCase, case-insensitive). It is a credential when a part contains `password`, `passwd`, `passcode`, `passphrase`, `secret`, `token`, or `apikey`; when a whole part is `pass`, `pwd`, `otp`, `totp`, `pin`, `cvv`, `cvc`, `key`, or `code` (or its plural); or when a part is a run-together form such as `OTPCODE`, `PINCODE`, `AUTHCODE`, or `SECRETKEY`. Its resolved value joins the session's redaction set and is scrubbed everywhere, and `inputText` treats it as secret. So `SWIPIUM_TEST_PASSWORD`, `SWIPIUM_VERIFICATION_CODE`, and `SWIPIUM_CLIENTSECRET` are secrets; `SWIPIUM_TEST_EMAIL`, `SWIPIUM_SHIPPING_ADDRESS`, and `SWIPIUM_KEYWORD` are not (before 2.3.5 any name containing `pin` or `key` counted). See [Secrets and redaction](concepts.md#secrets-and-redaction).
 
-Set `SWIPIUM_*` test data in the MCP server's `env` ([environment variables](../README.md#configuration--environment-variables)).
+Set `SWIPIUM_*` test data in the MCP server's `env` ([environment variables](configuration.md)).
 
 ## Starter templates
 

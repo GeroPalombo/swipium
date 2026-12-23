@@ -398,7 +398,9 @@ export const FAILURES: Record<FailureCode, FailureInfo> = {
     severity: 'high',
     retrySafe: true,
     summary: 'WebDriverAgent is unreachable or did not return UI source',
-    recovery: 'Check qa_wda status/logs, restart WDA, and confirm it is attached to the intended device.',
+    recovery:
+      'Not running: set it up with qa_wda setup (pass sessionId and device), then qa_wda attach. Running but not answering: restart WDA ' +
+      '(qa_wda stop, then setup and attach). Not installed: `npm install -g appium && appium driver install xcuitest`.',
   },
   WDA_BUILD_FAILED: {
     bucket: 'environment',
@@ -741,7 +743,7 @@ export const FAILURES: Record<FailureCode, FailureInfo> = {
     retrySafe: false,
     summary: 'Operation not supported by the current backend',
     recovery:
-      'For structured iOS tap/type/snapshot, attach WebDriverAgent with qa_wda. Without WDA, use qa_visual mode:"assert" and qa_ios lifecycle/deep links.',
+      'For structured iOS tap/type/snapshot, start WebDriverAgent with qa_wda setup, then qa_wda attach. Without WDA, use qa_visual mode:"assert" and qa_ios lifecycle/deep links.',
   },
 
   BUNDLE_LOSS_REFUSED: {

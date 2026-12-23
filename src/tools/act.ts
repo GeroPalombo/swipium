@@ -565,7 +565,7 @@ export function registerAct(server: McpServer, sessions: SessionStore): void {
               retrySafe: false,
               failureCode: 'BACKEND_UNSUPPORTED',
               nextSteps: [
-                'Attach WebDriverAgent with qa_wda for structured tap/type/snapshot. Without WDA, locate targets with qa_visual (mode:"find_text" OCR or mode:"find_image" return tappable device coordinates; tap:true taps via idb when installed), navigate via qa_ios deep links, and verify with qa_visual mode:"assert" or mode:"diff".',
+                'Start WebDriverAgent with qa_wda setup, then qa_wda attach, for structured tap/type/snapshot. Without WDA, locate targets with qa_visual (mode:"find_text" OCR or mode:"find_image" return tappable device coordinates; tap:true taps via idb when installed), navigate via qa_ios deep links, and verify with qa_visual mode:"assert" or mode:"diff".',
               ],
             });
           }
@@ -668,7 +668,9 @@ export function registerAct(server: McpServer, sessions: SessionStore): void {
                       nextSteps:
                         failureCode === 'INVALID_SELECTOR'
                           ? ['Fix the native selector value; WDA rejected it.']
-                          : ['Check WebDriverAgent with qa_wda {action:"status"}, then retry the wait.'],
+                          : [
+                              'Check WebDriverAgent with qa_wda status; if it is down, run qa_wda setup and qa_wda attach, then retry the wait.',
+                            ],
                     });
                   }
                   if (exists !== !!want.gone) {

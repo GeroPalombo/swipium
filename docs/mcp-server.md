@@ -9,7 +9,7 @@ interface, because WebDriverAgent can't restrict it (see [qa_wda](tools.md#qa_wd
 This page covers client setup, the protocol, and how the server behaves. Sessions, consent and the
 project root are explained in [concepts.md](concepts.md); every tool is in [tools.md](tools.md);
 environment variables are in the
-[README](../README.md#configuration--environment-variables).
+[configuration.md](configuration.md).
 
 **Contents**: [Requirements](#requirements) · [Server command](#server-command) ·
 [Client setup](#client-setup) · [Server settings](#server-settings) · [Protocol versions](#protocol-versions) ·
@@ -26,7 +26,9 @@ environment variables are in the
   an APK's package name and SDK level. See [How Android tools are found](#how-android-tools-are-found).
 - iOS: Xcode with an iOS Simulator runtime and at least one simulator. WebDriverAgent is needed for
   the structured UI tree, taps, typing and swipes. Visual-only checks work through `simctl` without
-  it: `qa_visual` baselines and diffs, OCR `find_text`, and template `find_image`.
+  it: `qa_visual` baselines and diffs, OCR `find_text`, and template `find_image`. Install it once with
+  `npm install -g appium && appium driver install xcuitest`
+  ([details](requirements.md#webdriveragent-ios)).
 
 Swipium only drives Android Emulators and iOS Simulators, never a physical device. See
 [physical-devices.md](physical-devices.md).
@@ -70,8 +72,17 @@ On a Node.js older than 22.12 the server and every subcommand print a warning on
 ## Client setup
 
 `swipium init <client>` prints the exact registration and changes nothing. Add `--apply` to
-perform it. After a successful apply it runs `swipium verify` (for Claude Code, only when it added
-a new registration, not when Claude already has the same one). Options: `--scope local|user|project`
+perform it. A successful apply ends with a server self-check, a short status per platform (Android
+ready or what is missing; iOS full automation, visual only, or not available on this OS), the next
+step for that client, and one prompt to paste. What each client needs after `--apply`:
+
+- **Claude Code**: restart it. With `--scope project` it asks you once to approve the `swipium`
+  server from `.mcp.json`; local and user scope don't ask. `/mcp` shows the server.
+- **Codex**: start a new session. **Gemini CLI**: restart it.
+- **Cursor, VS Code**: reload the window, and enable or trust the server if the editor asks.
+- **Claude Desktop, Windsurf**: restart the app.
+
+Options: `--scope local|user|project`
 (default `local`) and `--cwd <app dir>` (default: the directory you run it from), as `--flag value`
 or `--flag=value`. An unknown option, a flag without its value, an extra argument, or a `--cwd`
 that doesn't exist or isn't a directory exits with status 2 and changes nothing, in a preview too
@@ -80,8 +91,9 @@ stderr with a `swipium init:` prefix. `swipium init --help` lists each client, w
 what the scopes mean: `local` is private to you in this project, `user` is yours in every project,
 and `project` is a file in the repository shared with your team. `swipium init flows` takes only `--root` and
 `--force`; a registration flag there (`--scope`, `--apply`, `--cwd`, `--no-skill`,
-`--trust-local`) exits 2. A failed apply exits with status 1
-(2 for a config file it refuses to edit).
+`--trust-local`) exits 2. A failed apply or a failed self-check exits with status 1, and so does an
+existing entry that keeps testing another project (Codex, Claude Desktop, Windsurf; see
+[Codex](#codex)). A config file it refuses to edit is status 2.
 
 | Client | `swipium init` does | Where it lands |
 | --- | --- | --- |
@@ -224,6 +236,13 @@ says how it differs from the expected one: a different `command`, `args` or `cwd
 or below 30 and 600, or no `env_vars` (then it prints just the line to add). A matching table is
 reported as matching.
 
+**A second repository.** `config.toml` is one file for every project, and its `cwd` pins Swipium to
+one app. When the existing table points at another project (its `cwd`, or a literal
+`SWIPIUM_PROJECT_ROOT` in its `env`, which wins over `cwd`), `init codex --apply` in the new
+repository changes nothing in `config.toml`, ends with a warning that shows both paths and the exact
+line to replace, skips the self-check, and exits with status 1, like `init claude` does for a
+different registration. To keep the setting, pass this app's path as `projectRoot` in your prompt.
+
 `qa_doctor` adds two rows when the client is Codex (or you pass `qa_doctor { client: "codex" }`):
 
 - `codex-env` lists the Swipium variables the server can see and prints the `env_vars` line. It
@@ -344,7 +363,7 @@ names with a credential part by the [secret-name rule](flows.md#variables) (`SWI
 seed scripts still get them, because they may sign in with the test account.
 
 Set these in the server's `env` (the complete list of variables is in the
-[README](../README.md#configuration--environment-variables)):
+[configuration.md](configuration.md)):
 
 | Variable | Default | Effect |
 | --- | --- | --- |
@@ -557,8 +576,12 @@ swipium verify
 
 `swipium doctor` is the same command. This starts a Swipium server over stdio, checks that every
 tool this version declares is listed (a missing prompt is only a warning), prints their names, count and schema hash, and
-calls `qa_doctor`. Every failed `qa_doctor` check is printed as `[fail] <name>: <detail> -> <fix>`.
-It prints `✅ verify OK`, `⚠ verify OK with warnings` (the environment isn't fully ready), or
+calls `qa_doctor`. One line per platform says what works: Android ready or what is missing, and iOS
+full automation, `visual only` (followed by the command that installs WebDriverAgent), or not
+available on this OS. When neither platform works, every failed `qa_doctor` check is also printed as
+`[fail] <name>: <detail> -> <fix>`. When one works, the other one's checks are left out (`--verbose`
+prints them), so an iOS-only setup doesn't read as broken.
+It prints `✅ verify OK`, `⚠ verify OK with warnings` (no platform is ready yet), or
 `❌ verify FAILED`, and exits with status 1 if the server doesn't start, a tool is missing,
 `qa_doctor` errors, or Node.js is older than 22.12.
 
@@ -566,8 +589,11 @@ The server's own JSON log lines (its stderr) are kept out of a passing run. They
 stderr when verify fails, or always with `--verbose`. `--json` prints the verdict as one JSON
 object on stdout instead of the text summary, for CI: `ok`, `status` (`ok`, `warnings` or
 `failed`), `version`, `tools` and `prompts` (`count`, `expected`, `missing`), `schemaHash`,
-`doctor` (`ran`, `ready`), `warnings` (each failed `qa_doctor` check with `name`, `detail` and
-`fix`) and, on failure, `error`. The exit status is the same. `swipium verify --help` prints its
+`doctor` (`ran`, `ready`), `platforms` (`android` and `ios`, each with `status`, `detail` and
+`missing`; `android.status` is `ready`, `unverified` or `not_ready`, `ios.status` is `full`,
+`visual_only`, `not_ready` or `unavailable`, and a visual-only iOS has `installCommand`), `warnings`
+(each failed `qa_doctor` check of either platform with `name`, `detail`, `fix` and `platform`; any
+entry makes `status` `warnings`, even when `doctor.ready` is true) and, on failure, `error`. The exit status is the same. `swipium verify --help` prints its
 usage; any other argument exits with status 2. It starts the copy
 of Swipium you ran it with, not the command your client is configured with. That short-lived
 server skips the startup sweep, so it never adopts or reaps a managed WebDriverAgent, Metro or
@@ -598,7 +624,7 @@ secrets.
 | Symptom | Fix |
 | --- | --- |
 | `swipium: WARNING: Node.js v… is not supported`, or `verify` fails its `node` check | Install Node.js 22.12 or newer and point the client's server command at it (`swipium init` writes this machine's `node` path for local registrations). |
-| `swipium init … --apply` exits with status 1 after a re-run | The existing registration differs. Run the printed `claude mcp remove swipium --scope …` and the add command. |
+| `swipium init … --apply` exits with status 1 after a re-run | Claude Code: the existing registration differs. Run the printed `claude mcp remove swipium --scope …` and the add command. Codex, Claude Desktop, Windsurf: the existing entry tests another project. Change the line it prints. |
 | The client lists fewer or different tools than `swipium verify`, or calls return `STALE_CLIENT` | The client is still running a server it started before the upgrade. Restart the client, or reload its MCP server list. |
 | `PROJECT_ROOT_UNRESOLVED` | Pass an absolute `projectRoot`, or set `SWIPIUM_PROJECT_ROOT` in the server `env` (needed on Claude Desktop and Windsurf). |
 | The server times out on first start (Codex, Gemini) | The first `npx` run downloads the package. Raise the startup timeout (Codex `startup_timeout_sec = 30`), or install globally and point the client at `swipium`. |
