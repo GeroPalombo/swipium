@@ -10,7 +10,17 @@ import { ensureGitignored } from '../lib/gitignore.js';
 import { withFileLock } from '../lib/lockfile.js';
 import { assertNoSymlinkUnder, mkdirNoFollow, readFileNoFollow, writeFileAtomicNoFollow } from '../lib/noFollowFs.js';
 import { redactDeep, type Redactor } from '../lib/redact.js';
-import { decideProof, phaseVerdict, versionRelation, type PhaseInput, type ProofDecision, type ProofPhase } from './state.js';
+import {
+  decideProof,
+  historyVerdict,
+  phaseVerdict,
+  versionRelation,
+  type AttemptVerdict,
+  type PhaseInput,
+  type ProofDecision,
+  type ProofPhase,
+  type VersionReading,
+} from './state.js';
 import { frozenHash } from './validate.js';
 
 const PROOF_ID_RE = /^p_[0-9a-f]{8}$/;
@@ -158,7 +168,7 @@ export function savePhase(
           }
         : {}),
       [phase]: clean,
-      runs: [...current.runs, { phase, at: clean.at, verdict: phaseVerdict(phase, clean.attempts).kind, version: clean.version }].slice(
+      runs: [...current.runs, { phase, at: clean.at, verdict: historyVerdict(phase, clean.attempts), version: clean.version }].slice(
         -MAX_HISTORY,
       ),
       warnings: [...new Set([...current.warnings, ...redactDeep(warnings, redact)])].slice(-20),
@@ -166,6 +176,27 @@ export function savePhase(
     const valid = ProofSchema.parse(next);
     writeFileAtomicNoFollow(root, path, `${JSON.stringify(valid, null, 2)}\n`, { mode: 0o600 });
     return valid;
+  });
+}
+
+/** Keep the failure of a cancelled phase in the history of a saved fix check. The phases themselves
+ *  stay as they were. Without a failed run, or before anything was saved, there is nothing to keep. */
+export function saveCancelledFailure(
+  root: string,
+  base: Proof,
+  phase: ProofPhase,
+  attempts: readonly AttemptVerdict[],
+  version: VersionReading,
+): void {
+  const verdict = historyVerdict(phase, attempts);
+  if ((!base.before && !base.after) || (verdict !== 'failed' && verdict !== 'flaky')) return;
+  const path = proofPath(root, base.proofId);
+  assertNoSymlinkUnder(root, `${path}.lock`);
+  withFileLock(`${path}.lock`, () => {
+    const now = loadProof(root, base.proofId);
+    if (!('proof' in now) || now.proof.flowHash !== base.flowHash) return;
+    const runs = [...now.proof.runs, { phase, at: new Date().toISOString(), verdict, version }].slice(-MAX_HISTORY);
+    writeFileAtomicNoFollow(root, path, `${JSON.stringify(ProofSchema.parse({ ...now.proof, runs }), null, 2)}\n`, { mode: 0o600 });
   });
 }
 

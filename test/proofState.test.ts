@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  historyVerdict,
   decideProof,
   phaseVerdict,
   versionRelation,
@@ -132,4 +133,18 @@ describe('decideProof: one missing condition is never fixed', () => {
     expect(decideProof({ before: b(), after: phase([pass, pass, pass], v1) }).reason).toMatch(/Same app: was it a server change\?/);
   });
   it('versions read in different ways are not comparable', () => expect(versionRelation(v1, metro).relation).toBe('unknown'));
+});
+
+describe('historyVerdict', () => {
+  const fail = { outcome: 'fail' as const, key: 'k' };
+  const unclear = { outcome: 'inconclusive' as const, reason: 'device gone' };
+  it('keeps a failure from an unfinished phase', () => {
+    expect(historyVerdict('after', [fail])).toBe('failed');
+    expect(historyVerdict('after', [fail, unclear])).toBe('failed');
+    expect(historyVerdict('after', [{ outcome: 'pass' }, fail])).toBe('flaky');
+  });
+  it('does not make up a verdict without a failure', () => {
+    expect(historyVerdict('after', [{ outcome: 'pass' }])).toBe('inconclusive');
+    expect(historyVerdict('after', [unclear])).toBe('inconclusive');
+  });
 });

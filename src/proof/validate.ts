@@ -4,6 +4,7 @@
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { foldText } from '../core/target.js';
 import { looksLikeInlineSecret } from '../flows/lint.js';
 import { withinRootOrNull } from '../flows/paths.js';
 import { SECRET_VAR_NAME, type Flow, type FlowStep } from '../flows/schema.js';
@@ -31,6 +32,37 @@ const isAction = (s: FlowStep) => !isNeutral(s) && !CHECKS.has(s.kind) && s.kind
 export function startingAssertionIndex(flow: Flow): number {
   const i = flow.steps.findIndex((s) => !isNeutral(s));
   return i >= 0 && isPositive(flow.steps[i]) ? i : -1;
+}
+
+/** Index (in flow.steps) of the first step that acts on the app. */
+export const firstActionIndex = (flow: Flow): number => flow.steps.findIndex(isAction);
+
+/** What the checks after the last action look for: the result the flow is about. */
+export function finalQueries(flow: Flow): string[] {
+  const last = flow.steps.reduce((l, s, i) => (isAction(s) ? i : l), startingAssertionIndex(flow));
+  return flow.steps.slice(last + 1).flatMap((s) => (s.kind === 'assertVisible' || s.kind === 'waitForVisible' ? [s.query] : []));
+}
+
+/** Names of the `${VAR}`s a flow uses. */
+export function flowVariableNames(flow: Flow): string[] {
+  const used = JSON.stringify([flow.setup, flow.steps, flow.teardown]).matchAll(/\$\{([^}]+)\}/g);
+  return [...new Set([...used].map((m) => m[1]))].sort();
+}
+
+/** Final checks that would hold even if the app did nothing: the text of the first check, or text the
+ *  flow types itself (it stays in the field). Undefined when at least one says something. */
+export function emptyFinalCheck(flow: Flow, resolve: (s: string) => string): string | undefined {
+  const start = flow.steps[startingAssertionIndex(flow)];
+  const startQuery = start && 'query' in start && typeof start.query === 'string' ? foldText(resolve(start.query)) : '';
+  const typed = flow.steps.flatMap((s) => (s.kind === 'inputText' ? [foldText(resolve(s.value))] : []));
+  const reasons = finalQueries(flow).map((raw) => {
+    const q = foldText(resolve(raw));
+    if (startQuery.includes(q)) return `The final check ${JSON.stringify(raw)} is already true on the first screen`;
+    if (typed.some((t) => t.includes(q))) return `The final check ${JSON.stringify(raw)} looks for text that the flow types itself`;
+    return undefined;
+  });
+  if (!reasons.length || reasons.includes(undefined)) return undefined;
+  return `${reasons[0]}, so it passes even when the app does nothing. End with something that only shows when the app works, such as a title of the next screen.`;
 }
 
 const SECRET_FIELD_RE = /passw|passcode|passphrase|\botp\b|one.?time|\bpin\b|\bcvv\b|card.?number|secret|token|api.?key|security.?code/i;
@@ -154,10 +186,8 @@ export function variableFingerprints(
   salt: string,
   secrets: ReadonlySet<string>,
 ): Record<string, string> {
-  const names = new Set<string>();
-  for (const m of JSON.stringify([flow.setup, flow.steps, flow.teardown]).matchAll(/\$\{([^}]+)\}/g)) names.add(m[1]);
   const out: Record<string, string> = {};
-  for (const name of [...names].sort()) {
+  for (const name of flowVariableNames(flow)) {
     const value = lookup(name);
     if (value === undefined || SECRET_VAR_NAME.test(name) || secrets.has(value)) continue;
     out[name] = createHash('sha256').update(`${salt}\0${name}\0${value}`).digest('hex').slice(0, 16);

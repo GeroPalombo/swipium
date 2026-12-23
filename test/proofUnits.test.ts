@@ -10,8 +10,11 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { parseFlow } from '../src/flows/schema.js';
 import type { FlowRunResult } from '../src/flows/run.js';
 import { makeRedactor } from '../src/lib/redact.js';
+import { clearDataProblem } from '../src/proof/reset.js';
+import { valueMasker } from '../src/proof/run.js';
 import {
   appConnectedToMetro,
+  appFlags,
   canonicalBundleHash,
   hashDirectory,
   readVersion,
@@ -21,7 +24,8 @@ import {
 import { crashSignature, judgeAttempt, type AttemptFacts } from '../src/proof/judge.js';
 import { fixCheckMarkdown, fixCheckView, fixChecksHtml, fixChecksOf } from '../src/proof/render.js';
 import { loadProof, newProofId, newSalt, proofDecision, savePhase, type Proof, type ProofPhaseRecord } from '../src/proof/store.js';
-import { flowAssets, frozenHash, proofFlowProblems, variableFingerprints } from '../src/proof/validate.js';
+import { emptyFinalCheck, flowAssets, frozenHash, proofFlowProblems, variableFingerprints } from '../src/proof/validate.js';
+import { isGateFailure, latestAttempts } from '../src/report/export.js';
 import { escapeHtml } from '../src/report/html.js';
 
 const LOGIN = `name: login
@@ -84,6 +88,28 @@ describe('flow rules', () => {
     const p = problems(withSteps('assertVisible: "a"', 'tap: "x"', 'assertVisible: "zebra-crossing-9"'), ['zebra-crossing-9']);
     expect(p.join()).toMatch(/secret/);
     expect(p.join()).not.toContain('zebra');
+  });
+  it.each([
+    ['the text of the first check', withSteps('assertVisible: "Sign in to Acme"', 'tap: "x"', 'assertVisible: "sign in"'), /first screen/],
+    [
+      'text the flow types',
+      withSteps('assertVisible: "a"', 'inputText: { into: "Email", text: "${E}" }', 'tap: "x"', 'assertVisible: "${E}"'),
+      /types itself/,
+    ],
+    [
+      'one check that says something',
+      withSteps('assertVisible: "a"', 'tap: "x"', 'assertVisible: "a"', 'assertVisible: "Paid"'),
+      undefined,
+    ],
+  ])('a final check on %s', (_n, yaml, re) => {
+    const found = emptyFinalCheck(parseFlow(yaml).flow!, (s) => s.replace('${E}', 'me@x.co'));
+    if (re) expect(found).toMatch(re);
+    else expect(found).toBeUndefined();
+    expect(found ?? '').not.toContain('me@x.co');
+  });
+  it('puts variable names back in place of their values', () => {
+    const mask = valueMasker(parseFlow(withSteps('assertVisible: "a"', 'inputText: "${E}"', 'assertVisible: "b"')).flow!, { E: 'me@x.co' });
+    expect(mask('"me@x.co" not visible')).toBe('"${E}" not visible');
   });
   it('hashes the images a flow compares against, and refuses a missing one or one outside the project', () => {
     const flow = parseFlow(withSteps('assertVisible: "a"', 'assertImage: "ok.png"', 'assertVisible: "b"')).flow!;
@@ -170,6 +196,17 @@ describe('judging one run', () => {
   ])('%s fails even a flow that passed, or one stopped at its first step', (_n, x) => {
     expect(judge(run(), x).outcome).toBe('fail');
     expect(judge(failAt(0, 'assertVisible', 'ASSERTION_FAILED'), x).outcome).toBe('fail');
+  });
+  it('a pass is worth nothing when the final check was already true, and never hides a failure', () => {
+    for (const phase of ['before', 'after'] as const) {
+      expect(judge(run(), { phase, finalAtStart: true }).outcome).toBe('inconclusive');
+      expect(judge(run(), { phase, finalAtStart: 'unknown' }).outcome).toBe('inconclusive');
+    }
+    expect(judge(run(), { phase: 'before', finalAtStart: true, processGone: true }).outcome).toBe('inconclusive');
+    expect(judge(run(), { phase: 'after', finalAtStart: true, processGone: true }).outcome).toBe('fail');
+  });
+  it('a pass on the screen of another app is inconclusive even as a medium finding', () => {
+    expect(judge(run(), { findings: [finding('wrong_foreground_app', 'medium')] }).outcome).toBe('inconclusive');
   });
   it('a missing JS bundle is the environment, not the app', () => {
     expect(judge(run(), { findings: [finding('expo_dev_launcher')] }).outcome).toBe('inconclusive');
@@ -321,6 +358,17 @@ describe('the saved file', () => {
   });
 });
 
+describe('the report verdict', () => {
+  it('a fixed check never replaces a required login that did not pass, or a failure the agent noted', () => {
+    const notes = [
+      { workflow: 'login', outcome: 'blocked' as const, origin: 'first_run', required: true },
+      { workflow: 'login', outcome: 'fail' as const, origin: 'agent' },
+      { workflow: 'login', outcome: 'pass' as const, origin: 'flow', proofId: 'p_12345678' },
+    ];
+    expect(latestAttempts(notes).filter(isGateFailure)).toHaveLength(2);
+  });
+});
+
 describe('rendering', () => {
   it('escapes run text in HTML and Markdown, and skips a malformed saved block', async () => {
     const p = draft();
@@ -409,6 +457,7 @@ describe('version of the installed app', () => {
       'adb',
       `case "$*" in
 *"pm path"*) echo "package:${APK}";;
+*ro.product.model*) echo sdk_gphone64_arm64;;
 *sha256sum*) echo "${o.sum ?? hash('a')}  ${APK}";;
 *dumpsys*) echo "    versionCode=12 minSdk=24"; echo "    versionName=1.4.1"; echo "    flags=[ ${o.flags ?? 'HAS_CODE'} ]";;
 *pull*) for last; do :; done; cp "${join(dir, 'pull.apk')}" "$last";;
@@ -424,6 +473,15 @@ esac`,
     root: dir,
     metroPort: 1,
     ...x,
+  });
+  /** An entry of Metro's /json/list, as React Native's inspector proxy writes it. */
+  const page = (deviceName: string, device: string) => ({
+    id: `${device}-1`,
+    title: 'React Native Bridgeless [C++ connection]',
+    description: 'com.example.app',
+    appId: 'com.example.app',
+    deviceName,
+    reactNative: { logicalDeviceId: device },
   });
   const serve = async (o: { owner?: string; body?: string; status?: number; pages?: unknown; redirect?: string }) => {
     metro = createServer((req, res) => {
@@ -453,8 +511,27 @@ esac`,
   it('an unreadable app is unknown', async () => {
     tool('adb', 'exit 1');
     expect(await readVersion(target())).toMatchObject({ known: false });
-    adb({ sum: 'permission denied' });
+    tool('adb', `case "$*" in *"pm path"*) echo "package:${APK}";; *) exit 1;; esac`);
     expect(await readVersion(target())).toMatchObject({ known: false });
+  });
+  it('without sha256sum on the device (before Android 8) it hashes a copy of the APK', async () => {
+    adb({ sum: '/system/bin/sh: sha256sum: not found' });
+    const a = await readVersion(target());
+    expect(a).toMatchObject({ known: true, kind: 'apk' });
+    writeFileSync(join(dir, 'pull.apk'), zip(['classes.dex', 'more']));
+    const b = await readVersion(target());
+    expect(b.known && a.known && a.hash !== b.hash).toBe(true);
+  });
+  it("reads the app's own flags, never those of a permission or another package", () => {
+    const perms = '      android.permission.CAMERA: granted=true, flags=[ USER_SET|USER_SENSITIVE_WHEN_GRANTED]';
+    const own = '  Package [com.example.app] (1a2b):\n    versionCode=1';
+    expect(appFlags(`${own}\n    flags=[ DEBUGGABLE HAS_CODE ]\n    pkgFlags=[ HAS_CODE ]\n${perms}`, 'com.example.app')).toContain(
+      'DEBUGGABLE',
+    );
+    expect(appFlags(`${own}\n${perms}`, 'com.example.app')).toBeUndefined();
+    expect(
+      appFlags(`  Package [com.other] (1):\n    flags=[ HAS_CODE ]\n${own}\n    flags=[ DEBUGGABLE HAS_CODE ]`, 'com.example.app'),
+    ).toBe(' DEBUGGABLE HAS_CODE ');
   });
   it('a debuggable native app counts by APK; a debuggable React Native app never does', async () => {
     adb({ sum: hash('c'), flags: 'DEBUGGABLE HAS_CODE' });
@@ -489,9 +566,30 @@ esac`,
       expect(await readVersion(target({ metroPort }))).toMatchObject({ known: false, reason: expect.stringMatching(reason) });
     });
     it('the app must be connected to that Metro', async () => {
-      const metroPort = await serve({ pages: [{ title: 'Hermes', description: 'com.example.app' }] });
+      const metroPort = await serve({ pages: [page('sdk_gphone64_arm64 - 14 - API 34', 'd1')] });
       expect(await appConnectedToMetro(target({ metroPort }), 0)).toBe(true);
       expect(await appConnectedToMetro(target({ metroPort, appId: 'com.other' }), 0)).toBe(false);
+    });
+    it.each([
+      ['the app on another device', [page('Pixel 7 - 14 - API 34', 'd1')]],
+      ['two devices of the same model', [page('sdk_gphone64_arm64 - 14 - API 34', 'd1'), page('sdk_gphone64_arm64 - 14 - API 34', 'd2')]],
+      ['a Metro that does not name the device', [{ id: '0-1', description: 'com.example.app' }]],
+    ])('%s does not count as connected', async (_n, pages) => {
+      const metroPort = await serve({ pages });
+      expect(await appConnectedToMetro(target({ metroPort }), 0)).toBe(false);
+    });
+    it('clear_data is allowed only while the app runs from the Metro of this project', async () => {
+      const pages = [page('sdk_gphone64_arm64 - 14 - API 34', 'd1')];
+      const metroPort = await serve({ pages });
+      expect(await clearDataProblem(target({ metroPort }))).toBeUndefined();
+      expect(await clearDataProblem(target({ metroPort: 1 }))).toMatchObject({ code: 'BUNDLE_LOSS_REFUSED', fix: expect.any(String) });
+      pages.pop();
+      expect(await clearDataProblem(target({ metroPort }))).toMatchObject({ what: expect.stringMatching(/not connected/) });
+    });
+    it('clear_data is always refused for an Expo development build', async () => {
+      const metroPort = await serve({ pages: [page('sdk_gphone64_arm64 - 14 - API 34', 'd1')] });
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ dependencies: { expo: '1', 'expo-dev-client': '1' } }));
+      expect(await clearDataProblem(target({ metroPort }))).toMatchObject({ what: expect.stringMatching(/development build/) });
     });
   });
 

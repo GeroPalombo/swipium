@@ -64,6 +64,13 @@ export function phaseVerdict(phase: ProofPhase, attempts: readonly AttemptVerdic
   return key ? { kind: 'failed', key } : { kind: 'inconclusive', reason: 'the failure could not be identified' };
 }
 
+/** What a phase leaves in the history. A run that failed counts even when the phase was cancelled or
+ *  ended inconclusive, so stopping a failing phase and trying again can't hide the failure. */
+export function historyVerdict(phase: ProofPhase, attempts: readonly AttemptVerdict[]): PhaseVerdict['kind'] {
+  const kind = phaseVerdict(phase, attempts).kind;
+  return kind === 'inconclusive' && attempts.some((a) => a.outcome === 'fail') ? 'failed' : kind;
+}
+
 export type VersionRelation = 'different' | 'same' | 'unknown';
 
 /** Two versions are only comparable when both were read the same way. */

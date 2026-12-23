@@ -250,6 +250,15 @@ async function nativeVisible(d: Driver, selector: string): Promise<boolean | nul
   return d.existsBySelector(native.using, native.value);
 }
 
+/** Is `query` (as an assertVisible step reads it, variables already resolved) on screen right now? */
+export async function queryVisibleNow(session: Session, d: Driver, query: string): Promise<boolean> {
+  const native = await nativeVisible(d, query);
+  if (native !== null) return native;
+  const id = resourceIdSelector(query);
+  const parsed = await snapshot(session, d, true);
+  return id ? parsed.allNodes.some((n) => resourceIdMatches(undefined, n.id, id)) : visible(parsed, fallbackVisibleQuery(query));
+}
+
 /** A failed native selector check: BACKEND_UNSUPPORTED only when the backend has no native
  *  selectors; a WDA outage, a timed-out find or a rejected selector keeps its own code. */
 function nativeVisibleFailure(e: unknown): StepOutcome {
@@ -420,7 +429,12 @@ export async function runFlow(
   session: Session,
   d: Driver,
   flow: Flow,
-  opts: { variables?: Record<string, string>; mutationConsent?: MutationRecord['consent'] & { payloadHash?: string } } = {},
+  opts: {
+    variables?: Record<string, string>;
+    mutationConsent?: MutationRecord['consent'] & { payloadHash?: string };
+    /** Called before each step of `steps` with its index there. It must not touch the app. */
+    beforeMainStep?: (index: number) => Promise<void>;
+  } = {},
 ): Promise<FlowRunResult> {
   const vars = { ...Object.fromEntries(session.inputValues.entries()), ...(opts.variables ?? {}) };
   const started = Date.now();
@@ -1243,6 +1257,7 @@ export async function runFlow(
         return index;
       }
       let outcome: StepOutcome;
+      if (phase === 'main') await opts.beforeMainStep?.(j);
       const stepStarted = Date.now();
       try {
         outcome = await execStep(step, index);

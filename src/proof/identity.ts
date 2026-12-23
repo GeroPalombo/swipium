@@ -4,7 +4,7 @@
 // this project and the app is connected to it. Whatever can't be established reads as unknown.
 
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createReadStream, readFileSync } from 'node:fs';
 import { lstat, mkdtemp, open, readdir, readlink, rm } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -39,6 +39,8 @@ export interface InstalledApp {
   label?: string;
   /** 'metro': the JS comes from Metro. 'unknown': it can't be told. */
   code: 'embedded' | 'metro' | 'unknown';
+  /** An Expo dev client (or Expo Go): it opens a launcher, not the app, once its data is gone. */
+  devClient?: boolean;
 }
 
 const unknown = (reason: string): VersionReading => ({ known: false, reason });
@@ -55,6 +57,17 @@ async function sha256File(path: string): Promise<string> {
   for await (const chunk of createReadStream(path, { signal: currentSignal() })) h.update(chunk as Buffer);
   return h.digest('hex');
 }
+
+/** Does the project build an Expo dev client? Read from package.json. */
+function usesDevClient(root: string): boolean {
+  try {
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as Record<string, Record<string, unknown> | undefined>;
+    return ['expo-dev-client', 'expo-dev-launcher'].some((d) => d in { ...pkg.dependencies, ...pkg.devDependencies });
+  } catch {
+    return false;
+  }
+}
+const isExpoGo = (appId: string): boolean => /^host\.exp\.exponent$/i.test(appId);
 
 // ---- Android ----
 
@@ -90,22 +103,63 @@ export async function zipEntryNames(path: string): Promise<string[] | undefined>
   }
 }
 
-/** Does a debuggable app ship React Native? Pulls the APKs to read their file list. */
-async function apksHaveReactNative(serial: string, paths: string[]): Promise<boolean | undefined> {
+/** Copy the APKs to a private temp folder, one at a time, until `read` returns true. */
+async function eachPulledApk(serial: string, paths: string[], read: (local: string, path: string) => Promise<boolean>): Promise<boolean> {
   const dir = await mkdtemp(join(tmpdir(), 'swipium-apk-'));
   try {
-    let unreadable = false;
     for (const [i, p] of paths.entries()) {
       const local = join(dir, `${i}.apk`);
       await adb(serial, ['pull', p, local], 120_000);
-      const names = await zipEntryNames(local);
-      if (names?.some((n) => RN_ENTRY_RE.test(n))) return true;
-      if (!names) unreadable = true;
+      if (await read(local, p)) return true;
+      await rm(local, { force: true });
     }
-    return unreadable ? undefined : false;
+    return false;
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+/** Does a debuggable app ship React Native? Read from the file list of its APKs. */
+async function apksHaveReactNative(serial: string, paths: string[]): Promise<boolean | undefined> {
+  let unreadable = false;
+  const found = await eachPulledApk(serial, paths, async (local) => {
+    const names = await zipEntryNames(local);
+    if (!names) unreadable = true;
+    return !!names?.some((n) => RN_ENTRY_RE.test(n));
+  });
+  return found || (unreadable ? undefined : false);
+}
+
+/** SHA-256 of each APK. Android gained `sha256sum` in 8.0; before that the files are copied and
+ *  hashed here. (Old adb shells also exit 0 for a missing command, so the output decides.) */
+async function apkHashes(serial: string, paths: string[]): Promise<Map<string, string>> {
+  let stdout = '';
+  try {
+    stdout = (await adb(serial, ['shell', 'sha256sum', ...paths.map((p) => deviceShellQuote(p))], 120_000)).stdout;
+  } catch (e) {
+    if (isAbortError(e, currentSignal())) throw e;
+  }
+  const hashes = new Map<string, string>();
+  for (const l of stdout.split('\n')) {
+    const m = /^([0-9a-f]{64})\s+\*?(\S.*?)\s*$/.exec(l);
+    if (m) hashes.set(m[2], m[1]);
+  }
+  const missing = paths.filter((p) => !hashes.has(p));
+  if (missing.length)
+    await eachPulledApk(serial, missing, async (local, p) => {
+      hashes.set(p, await sha256File(local));
+      return false;
+    });
+  return hashes;
+}
+
+/** The app's own flags in `dumpsys package`: `flags=[ ... ]` of its package entry. Permission lines
+ *  use the same `flags=[` form, so only a list with an application flag counts. */
+export function appFlags(info: string, appId: string): string | undefined {
+  const at = info.indexOf(`Package [${appId}]`);
+  const lists = [...info.slice(Math.max(0, at)).matchAll(/\b(?:pkgFlags|flags)=\[([^\]]*)\]/g)].map((m) => m[1]);
+  const own = lists.filter((l) => /\b(?:DEBUGGABLE|HAS_CODE|ALLOW_CLEAR_USER_DATA|ALLOW_BACKUP)\b/.test(l));
+  return own.length ? own.join(' ') : undefined;
 }
 
 const rnByHash = new Map<string, boolean>();
@@ -119,14 +173,7 @@ async function installedAndroidApp(t: IdentityTarget): Promise<InstalledApp> {
     .filter(Boolean)
     .sort();
   if (!paths.length || paths.some((p) => !p.startsWith('/') || !p.endsWith('.apk'))) throw new Error('pm path listed no APK');
-  const sums = await adb(t.device, ['shell', 'sha256sum', ...paths.map((p) => deviceShellQuote(p))], 120_000);
-  const hashes = new Map(
-    sums.stdout
-      .split('\n')
-      .map((l) => /^([0-9a-f]{64})\s+\*?(\S.*?)\s*$/.exec(l))
-      .filter((m) => m !== null)
-      .map((m) => [m[2], m[1]] as const),
-  );
+  const hashes = await apkHashes(t.device, paths);
   if (paths.some((p) => !hashes.has(p))) throw new Error('the installed APKs could not be hashed');
   // The install folder is random per install, so only the file names count.
   const hash = stableHash(paths.map((p) => [basename(p), hashes.get(p)]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
@@ -135,7 +182,7 @@ async function installedAndroidApp(t: IdentityTarget): Promise<InstalledApp> {
   const name = /\bversionName=(\S+)/.exec(info)?.[1];
   const code = /\bversionCode=(\d+)/.exec(info)?.[1];
   const label = name ? `${name}${code ? ` (${code})` : ''}` : undefined;
-  const flags = /\b(?:pkgFlags|flags)=\[([^\]]*)\]/.exec(info)?.[1];
+  const flags = appFlags(info, t.appId);
   let source: InstalledApp['code'] = 'embedded';
   if (flags === undefined || /\bDEBUGGABLE\b/.test(flags)) {
     let rn: boolean | undefined = isRnProject(t.root) || rnByHash.get(hash);
@@ -146,7 +193,8 @@ async function installedAndroidApp(t: IdentityTarget): Promise<InstalledApp> {
     if (rn === undefined || (flags === undefined && rn)) source = 'unknown';
     else source = rn ? 'metro' : 'embedded';
   }
-  return { hash, kind: 'apk', label, code: source };
+  const devClient = isExpoGo(t.appId) || usesDevClient(t.root) || /expo-dev-launcher|expo\.modules\.devlauncher/i.test(info);
+  return { hash, kind: 'apk', label, code: source, devClient };
 }
 
 // ---- iOS ----
@@ -196,6 +244,7 @@ async function installedIosApp(t: IdentityTarget): Promise<InstalledApp> {
     label: name ? `${name}${build ? ` (${build})` : ''}` : undefined,
     // A debug build with an embedded bundle still prefers Metro when one is running.
     code: !rn || (embedded && !dev) ? 'embedded' : 'metro',
+    devClient: isExpoGo(t.appId) || usesDevClient(t.root) || top.includes('EXDevLauncher.bundle'),
   };
 }
 
@@ -306,7 +355,7 @@ async function bundlePath(t: IdentityTarget, port: number): Promise<string> {
   }
 }
 
-async function metroBundleHash(t: IdentityTarget): Promise<{ hash: string } | { why: string }> {
+export async function metroBundleHash(t: IdentityTarget): Promise<{ hash: string } | { why: string }> {
   const port = t.metroPort ?? METRO_PORT;
   try {
     const status = await getLocal(port, '/status', { timeoutMs: 5000, maxBytes: 64 * 1024 });
@@ -324,16 +373,46 @@ async function metroBundleHash(t: IdentityTarget): Promise<{ hash: string } | { 
   }
 }
 
-/** Is the app connected to this Metro? Its debugger list names every connected app. Without this a
- *  debug build may be running an older bundle than the one that was hashed. */
+/** How Metro's debugger list names our device. Android says "<model> - <release> - API <n>", iOS the
+ *  simulator's name, or just "iPhone" when the app may not read it: that is only ours when no other
+ *  simulator is running. */
+async function metroDeviceMatcher(t: IdentityTarget): Promise<(name: string) => boolean> {
+  if (t.platform === 'android') {
+    const model = (await adb(t.device, ['shell', 'getprop', 'ro.product.model'])).stdout.trim();
+    return (name) => !!model && (name === model || name.startsWith(`${model} - `));
+  }
+  const sims = await sim.listSimulators();
+  const own = sims.find((s) => s.udid === t.device)?.name;
+  const alone = sims.filter((s) => s.state === 'Booted').length === 1;
+  return (name) => !!own && (name === own || (alone && /^(?:iPhone|iPad)$/.test(name)));
+}
+
+interface MetroPage {
+  id?: unknown;
+  deviceName?: unknown;
+  reactNative?: { logicalDeviceId?: unknown };
+}
+
+/** Is the app on THIS device connected to this Metro? Its debugger list names every connected app.
+ *  Without this a debug build may be running an older bundle than the one that was hashed. The same
+ *  app on another device does not count, and two devices that look alike can't be told apart. */
 export async function appConnectedToMetro(t: IdentityTarget, waitMs = 6000): Promise<boolean> {
   const port = t.metroPort ?? METRO_PORT;
   const until = Date.now() + waitMs;
+  let ours: ((name: string) => boolean) | undefined;
   for (;;) {
     try {
       const r = await getLocal(port, '/json/list', { timeoutMs: 3000, maxBytes: 4 * 1024 * 1024 });
       const pages: unknown = r.status === 200 ? JSON.parse(r.body) : [];
-      if (Array.isArray(pages) && pages.some((p) => p && typeof p === 'object' && Object.values(p).includes(t.appId))) return true;
+      const own = (Array.isArray(pages) ? pages : []).filter(
+        (p): p is MetroPage => !!p && typeof p === 'object' && Object.values(p).includes(t.appId),
+      );
+      if (own.length) {
+        const isOurs = (ours ??= await metroDeviceMatcher(t));
+        const matching = own.filter((p) => typeof p.deviceName === 'string' && isOurs(p.deviceName));
+        const devices = new Set(matching.map((p) => String(p.reactNative?.logicalDeviceId ?? String(p.id ?? '').replace(/-[^-]*$/, ''))));
+        if (devices.size === 1) return true;
+      }
     } catch (e) {
       if (isAbortError(e, currentSignal())) throw e;
     }

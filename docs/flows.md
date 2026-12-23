@@ -228,14 +228,14 @@ steps:
 ### Rules for the flow
 
 - It starts with `assertVisible` or `waitForVisible` (after any `prepareTarget`, `restartApp`, or similar). If that check fails, the run is `inconclusive`, not a bug.
-- It ends with `assertVisible` or `waitForVisible` after the last action. `assertNotVisible` and `assertVisual` are allowed, but don't count as that check.
+- It ends with `assertVisible` or `waitForVisible` after the last action. That text must not be on the first screen already, and must not be text the flow types. `assertNotVisible` and `assertVisual` are allowed, but don't count as that check.
 - A failing `tap` or `inputText` is `inconclusive`. If the missing button is the bug, put an `assertVisible` for it before the `tap`.
 - Secrets go in `${VAR}`. A literal secret is refused. `@eN` refs and OCR steps are refused too.
 - The flow, its images, `reset`, the platform, and the app id are frozen by the first run. Another `flowYaml` with a `proofId` is `INVALID_ARGUMENT`.
 
 ### Reset
 
-`reset` applies before every repetition. `none` (default) only relaunches the app. `clear_data` deletes the app's data: `pm clear` on Android, uninstall and install of the same `.app` on a simulator. Swipium copies and checks the `.app` before it uninstalls anything. The iOS Keychain can survive a reinstall; if the app then opens already logged in, the run is `inconclusive`, and logging out in `teardown` solves it. `clear_data` is refused with `BUNDLE_LOSS_REFUSED` for React Native and Expo debug builds that load their code from Metro, because the app can be left without a bundle: use `none` with a log out in `teardown`, or test a release build. It is also refused (`UNSAFE_ACTION_REFUSED`) when the installed app can't be read, and for iOS system apps.
+`reset` applies before every repetition. `none` (default) only relaunches the app. `clear_data` deletes the app's data: `pm clear` on Android, uninstall and install of the same `.app` on a simulator. Swipium copies and checks the `.app` before it uninstalls anything. The iOS Keychain can survive a reinstall; if the app then opens already logged in, the run is `inconclusive`, and logging out in `teardown` solves it. On a React Native debug build, `clear_data` needs this project's Metro serving and the app open and connected to it, because the app downloads its code again after the wipe. It is refused for Expo development builds, which would open the dev launcher instead of the app: use `reset:"none"` there and log out in `teardown`. The saved flow and `reset` cannot change later. It is also refused (`UNSAFE_ACTION_REFUSED`) when the installed app can't be read, and for iOS system apps.
 
 A fix check needs the UI tree, so an iOS Simulator without WebDriverAgent is refused with `BACKEND_UNSUPPORTED`.
 
@@ -247,7 +247,7 @@ One consent (`flow_proof_run`) covers the whole phase: restarts, data deletion, 
 - iOS: a hash of the installed `.app` contents.
 - React Native and Expo debug builds: a hash of the bundle that this project's local Metro serves. The APK alone says nothing about the JS code there.
 
-A version that can't be read gives `passes_now`, never `fixed`.
+A version that can't be read gives `passes_now`, never `fixed`. A failed run also counts when the phase was cancelled or could not be finished: if the same version passes later, the result is `flaky`.
 
 ### What is saved
 

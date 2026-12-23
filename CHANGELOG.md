@@ -22,8 +22,9 @@ Items tagged **You** need an action from you. Items tagged **Automatic** happen 
 4. **You (scripts reading `report.json`):** a first run records one `first_run` result when it ends, not one per screen, so outcome counts drop. Outcomes can carry `required: true`, and for first-run and login results the last attempt counts, even when it is `blocked` after an earlier pass.
 5. **You (scripts parsing `swipium verify` text):** it prints one status per platform, and `verify OK` when at least one platform is ready. Failed checks of the platform you don't use are listed only with `--verbose`. In `--json`, `status` keeps its meaning, `platforms` is new, and each warning about a platform names it.
 6. **Automatic:** Swipium clears each login field, submits the form once, and waits up to 20 s for the app to leave it. A run on an app whose login is stuck takes that much longer.
-7. **Automatic:** a first run takes up to 15 steps, more while screens keep advancing (the default was 8). An explicit `maxSteps` still wins.
-8. **Automatic:** when Android refuses to clear an app's data (`pm clear` prints `Failed`), the action fails instead of reporting a clean state. This covers `qa_app_control` `clear_data` and `fresh_start`, and state profiles.
+7. **Automatic:** a first run takes up to 30 steps (the default was 8) and stops earlier when the screens go round in a circle. An explicit `maxSteps` still wins.
+8. **You (agents and scripts calling `qa_first_run`):** without `maxDurationMs`, a long `until_gate` or `until_home` call now pauses near `SWIPIUM_MAX_WAIT_MS` and returns `state:"ready"` with `nextRecommendedTool:"qa_first_run"`. Call it again with the same arguments. A run left paused fails the gate.
+9. **Automatic:** when Android refuses to clear an app's data (`pm clear` prints `Failed`), the action fails instead of reporting a clean state. This covers `qa_app_control` `clear_data` and `fresh_start`, and state profiles.
 
 ### Check a fix
 
@@ -31,7 +32,7 @@ Items tagged **You** need an action from you. Items tagged **Automatic** happen 
 - When the flow passes but one of those conditions is missing, the result is `passes_now` with the reason. The other states are `reproduced`, `not_reproduced`, `not_fixed`, `different_failure`, `flaky` and `inconclusive`.
 - The phases name versions, not moments. If the code is already changed, run `after` first, then `before` on an older build. The check is saved in `.swipium/proofs/`, without variable values, so the second run also works after a server restart.
 - The flow has to check its starting screen first and end with something the app must show. A failed `tap` is `inconclusive`, not a bug.
-- `reset:"clear_data"` starts every repetition from clean data (on iOS it reinstalls the app). It is refused for React Native and Expo debug builds that load their code from Metro.
+- `reset:"clear_data"` starts every repetition from clean data (on iOS it reinstalls the app). React Native debug builds need this project's Metro serving and the app connected to it. Expo development builds are refused: log out in the flow's `teardown` there.
 - **Consent:** one `flow_proof_run` approval covers a whole phase, at high risk with `clear_data`. Because a flow can run seed scripts, pre-approving it for headless runs also needs `SWIPIUM_CONSENT_PREAPPROVE_RUN_CODE=1`, and `swipium init claude --trust-local` doesn't include it.
 - `report.html` has a Before / After section with the evidence of both runs, and the result includes Markdown for a pull request. With `issueId`, a `fixed` result marks that issue fixed and verified.
 - **What it doesn't show:** a fix check does not prove the cause. It compares two versions of the app, so a server change or different data can also turn a failure into a pass. Read the flow's final check before you trust the result.
@@ -42,6 +43,9 @@ How to write the flow, and every state: [Fix check](docs/flows.md#fix-check).
 
 - Being able to act on a login or onboarding screen no longer counts as a pass. The run records what came of it, plus a `login` (or `create_account`) result when it submitted credentials. `qa_first_run` returns it as `loginOutcome`.
 - A login is `pass` when the app leaves the form. It is `blocked` and required when the app is still on it 20 s later, returns to it, shows an error, closes, or keeps the button disabled with the form filled in. It is `blocked` but not required when the app rejects the credentials or asks for a code or PIN.
+- When Swipium can't read the screen after it submitted a login, the login is `blocked` and required: an endless spinner can cause exactly that.
+- A login typed by hand with `qa_act` is not judged, and the report says so.
+- Offline, maintenance and "sign in again" screens no longer count as signed in.
 - A stuck login is never recorded as `fail`, because Swipium can't tell a broken button from a backend that is down. The report says what to check by hand.
 - An onboarding control that does nothing, or reaching the step or time cap, is `blocked` and required. A screen that waits for an answer Swipium doesn't have is `blocked`, not required.
 - A run that stops at a sign-up form Swipium may not fill in is CAUTION, not SHIP.
@@ -75,6 +79,7 @@ How to write the flow, and every state: [Fix check](docs/flows.md#fix-check).
 
 ### Known issues
 
+- On Android, a healthy app whose first screen never stops animating can be unreadable after the login and fail the gate. `SWIPIUM_ANDROID_DUMPER=agent` reads such screens.
 - An error shown only in an Android toast can't be read, so rejected credentials reported that way look like a stuck login and fail the gate.
 - A fix check needs the UI tree: an iOS Simulator without WebDriverAgent is refused.
 - The iOS Keychain can survive the reinstall that `reset:"clear_data"` does. If the app opens already logged in, the run is `inconclusive`; log out in the flow's `teardown`.

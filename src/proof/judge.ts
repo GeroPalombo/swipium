@@ -7,7 +7,7 @@ import type { Flow, FlowStep } from '../flows/schema.js';
 import type { FlowRunResult } from '../flows/run.js';
 import { isMetroRequiredFinding } from '../oracle/health.js';
 import type { FindingRecord } from '../session/store.js';
-import type { AttemptVerdict } from './state.js';
+import type { AttemptVerdict, ProofPhase } from './state.js';
 import { startingAssertionIndex } from './validate.js';
 
 export interface AttemptFacts {
@@ -20,6 +20,10 @@ export interface AttemptFacts {
   /** The app's process was gone right after the run, on a device that still answers. */
   processGone?: boolean;
   reset: 'none' | 'clear_data';
+  phase?: ProofPhase;
+  /** The final check was already true before the first action ('unknown': it could not be read), so
+   *  a pass shows nothing. */
+  finalAtStart?: boolean | 'unknown';
 }
 
 export interface Judgement extends AttemptVerdict {
@@ -80,6 +84,18 @@ const failure = (id: string, reason: string, extra: Partial<Judgement> = {}): Ju
 const unclear = (reason: string, extra: Partial<Judgement> = {}): Judgement => ({ outcome: 'inconclusive', reason, ...extra });
 
 export function judgeAttempt(f: AttemptFacts, appId: string): Judgement {
+  const j = judgeRun(f, appId);
+  // A flow with an empty final check can't back a fix check, so the before run already says so. A
+  // failure of the after version is still a failure.
+  if (!f.finalAtStart || j.outcome === 'inconclusive' || (j.outcome === 'fail' && f.phase !== 'before')) return j;
+  return unclear(
+    f.finalAtStart === 'unknown'
+      ? 'it could not be checked that the final check was false before the first action'
+      : 'the final check was already true on the first screen, before any action, so passing it shows nothing. End the flow with something that only shows when the app works',
+  );
+}
+
+function judgeRun(f: AttemptFacts, appId: string): Judgement {
   const { result: r, flow } = f;
   const failed = r.passed ? undefined : r.steps.find((s) => s.index === r.failedAtStep);
   const at = failed ? { step: `${failed.index}. ${failed.summary}`, failureCode: r.failureCode } : {};
@@ -108,6 +124,9 @@ export function judgeAttempt(f: AttemptFacts, appId: string): Judgement {
 
   if (r.passed) {
     if (r.nativeHealth === undefined || r.appHealth === undefined) return unclear('the flow passed, but the app health could not be read');
+    // Medium severity too: the final text may have been on another app's screen (a browser).
+    if (f.findings.some((x) => x.kind === 'wrong_foreground_app'))
+      return unclear('the flow passed, but another app was in front at the end');
     if (r.nativeHealth !== 'ok') return unclear(`the flow passed, but another app was in front at the end (${r.nativeHealth})`);
     if (r.appHealth === 'error') return unclear('the flow passed, but the app shows an error');
     return { outcome: 'pass', reason: 'every step passed' };
@@ -122,7 +141,7 @@ export function judgeAttempt(f: AttemptFacts, appId: string): Judgement {
         `the app did not start on the expected screen: ${r.reason ?? ''}. ` +
           (f.reset === 'none'
             ? 'It may still hold data from before: use reset:"clear_data", or log out in `teardown`.'
-            : 'Something may survive the reset (the iOS Keychain does): log out in `teardown`.'),
+            : 'Something may survive the reset (the iOS Keychain does): log out in `teardown`. If a permission prompt covers the screen, start `steps` with `clearOverlay`.'),
         at,
       );
     return failure(`assert:${r.failedAtStep}|${step.kind}|ASSERTION_FAILED`, r.reason ?? 'an assertion failed', at);

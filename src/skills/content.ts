@@ -66,8 +66,8 @@ export const FIX_CHECK =
   'that has the bug. Ask the user for that build; without one the result stays `passes_now`.\n\n' +
   'Say "fixed" only when state is `fixed`. For `passes_now`, say that the flow passes and give the reason the fix is not ' +
   'shown. For any other state, relay it with its reason. Never say the check proves the cause: it compares two versions of the app.\n\n' +
-  '`reset:"clear_data"` deletes the app data before each run and is refused (BUNDLE_LOSS_REFUSED) for RN/Expo debug ' +
-  'builds that load their code from Metro: use `reset:"none"` and log out in `teardown`, or test a release build. ' +
+  '`reset:"clear_data"` deletes the app data before each run. An RN debug build needs this project\'s Metro serving and the ' +
+  'app connected to it. It is refused for Expo development builds: use `reset:"none"` and log out in `teardown`. ' +
   'iOS needs WebDriverAgent.';
 
 export const SKILL_MD = `---

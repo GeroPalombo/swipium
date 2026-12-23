@@ -1,4 +1,5 @@
 import { statSync } from 'node:fs';
+import { finishReinstalls } from './proof/reset.js';
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StdioServerTransport, serveStdio } from '@modelcontextprotocol/server/stdio';
@@ -1461,6 +1462,7 @@ export async function startServer(opts: { orphanSweep?: boolean } = {}): Promise
     log('info', 'shutdown: restoring network', { why, changed, cancelledJobs });
     try {
       if (cancelledJobs) await new Promise((r) => setImmediate(r)); // let aborted workers unwind
+      await finishReinstalls(); // never leave the app under test uninstalled in the middle of a fix check
       await restoreAllNetwork(sessions);
       await stopAllRecordings(); // don't leave a device screen-recording after we exit
       await stopAllMetro(sessions); // don't leave a node bundler holding :8081 after we exit
