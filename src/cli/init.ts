@@ -5,8 +5,8 @@
 // `mcp add`), writing Codex's ~/.codex/config.toml (so the block carries cwd, timeouts and env_vars, which
 // `codex mcp add` cannot set), or merging a project file for Cursor (.cursor/mcp.json) and
 // VS Code (.vscode/mcp.json), or merging the user-wide config of a GUI app (Claude Desktop's
-// claude_desktop_config.json, Windsurf's ~/.codeium/windsurf/mcp_config.json). After a successful apply it runs `verify` (the server starts +
-// tools inject). `claude` and `codex` also install the swipium-qa agent skill (src/skills/content.ts)
+// claude_desktop_config.json, Windsurf's ~/.codeium/windsurf/mcp_config.json). After a successful apply it checks
+// that the server starts and ends with the per-platform status and the next steps (initEnding.ts). `claude` and `codex` also install the swipium-qa agent skill (src/skills/content.ts)
 // unless --no-skill; `claude --trust-local` pre-approves the consent actions that run no repo code.
 //
 // Portability: anything that lands in a TEAM-SHARED project file (`claude --scope project`,
@@ -24,6 +24,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve, join, delimiter } from 'node:path';
 import { runVerify } from './verify.js';
+import { cliCommand, nextStepsText, pinnedElsewhereText, sameDir, setupStatusText } from './initEnding.js';
 import { didYouMean } from './main.js';
 import { initFlowTemplates } from '../flows/templates.js';
 import { codexEnvVarsLine } from '../lib/codexEnv.js';
@@ -140,6 +141,34 @@ export function findCodexServerBlock(toml: string): string | null {
   const rest = toml.slice(m.index + m[0].length);
   const next = /^[ \t]*\[/m.exec(rest);
   return m[0] + (next ? rest.slice(0, next.index) : rest);
+}
+
+/** The directory an existing Codex entry makes Swipium test: a literal SWIPIUM_PROJECT_ROOT (inline
+ *  `env = {...}`, `env.X = …` or the [mcp_servers.swipium.env] table that `codex mcp add --env`
+ *  writes), which wins over the working directory, else `cwd`. Null when neither is set. */
+export function codexPinnedRoot(toml: string): { key: 'SWIPIUM_PROJECT_ROOT' | 'cwd'; value: string } | null {
+  const block = findCodexServerBlock(toml);
+  if (block === null) return null;
+  const envHeader = new RegExp(
+    `^[ \\t]*\\[[ \\t]*mcp_servers[ \\t]*\\.[ \\t]*${SWIPIUM_KEY}[ \\t]*\\.[ \\t]*env[ \\t]*\\][^\\n]*$`,
+    'm',
+  ).exec(toml);
+  const envRest = envHeader ? toml.slice(envHeader.index + envHeader[0].length) : '';
+  const envTable = envRest.slice(0, /^[ \t]*\[/m.exec(envRest)?.index ?? envRest.length);
+  const live = `${block}\n${envTable}`.replace(/^[ \t]*#.*$/gm, '');
+  const str = `("(?:[^"\\\\]|\\\\.)*"|'[^']*')`;
+  const parse = (raw: string): string => {
+    if (raw.startsWith("'")) return raw.slice(1, -1);
+    try {
+      return JSON.parse(raw) as string;
+    } catch {
+      return raw.slice(1, -1);
+    }
+  };
+  const env = new RegExp(`\\bSWIPIUM_PROJECT_ROOT["']?[ \\t]*=[ \\t]*${str}`).exec(live);
+  if (env) return { key: 'SWIPIUM_PROJECT_ROOT', value: parse(env[1]) };
+  const cwd = new RegExp(`^[ \\t]*cwd[ \\t]*=[ \\t]*${str}`, 'm').exec(live);
+  return cwd ? { key: 'cwd', value: parse(cwd[1]) } : null;
 }
 
 /** True when that table already sets env_vars. */
@@ -641,7 +670,7 @@ const CWD_NOTE = '(cwd should be your mobile app repo: run init from it, or pass
 export const INIT_USAGE = `Usage: swipium init <client> [--apply] [--scope local|user|project] [--cwd <dir>] [--no-skill] [--trust-local]
        swipium init flows [--root <dir>] [--force]
 Without --apply, prints the exact registration and changes nothing. With --apply, writes it and
-runs swipium verify.
+checks that the server starts, then prints what works on this machine and what to do next.
 
 Clients and where --apply writes:
   claude          claude mcp add: local and user scope ~/.claude.json, project scope .mcp.json;
@@ -669,8 +698,9 @@ Options:
   --trust-local    claude, local or user scope: pre-approve the consent actions that run no code
   -h, --help       show this help
 
-Exit status: 0 done (or previewed), 1 the apply failed, 2 usage error or a config file init
-refuses to edit.
+Exit status: 0 done (or previewed), 1 the apply failed, the server self-check failed, or an
+existing registration was kept that differs (claude) or tests another project (codex,
+claude-desktop, windsurf), 2 usage error or a config file init refuses to edit.
 `;
 
 /** A refusal or usage error: stderr, `swipium init:` prefix, exit status 2. */
@@ -690,7 +720,8 @@ function existingJsonEntry(text: string | null, topKey: string): unknown {
 }
 
 /** Preview/apply a JSON-file registration (Cursor/VS Code project files, the Gemini fallback,
- *  the GUI apps' user configs). Returns false when refused. */
+ *  the GUI apps' user configs). Returns false when refused, or (GUI apps) when the entry it left
+ *  unchanged pins another project. */
 function projectFileInit(opts: {
   label: string;
   file: string;
@@ -722,6 +753,26 @@ function projectFileInit(opts: {
   if (merged.status === 'present') {
     const cur = existingJsonEntry(existing, topKey);
     const same = cur === undefined || JSON.stringify(cur) === JSON.stringify(entry);
+    const rootOf = (e: unknown): unknown => (e as { env?: Record<string, unknown> } | undefined)?.env?.SWIPIUM_PROJECT_ROOT;
+    const wanted = rootOf(entry);
+    const pinned = rootOf(cur);
+    if (opts.workspaceFolder === false && typeof wanted === 'string' && typeof pinned === 'string' && !sameDir(pinned, wanted)) {
+      process.stdout.write(`Already present in ${file} (left unchanged).\n`);
+      process.stdout.write(
+        pinnedElsewhereText({
+          client: label,
+          file,
+          pinned,
+          wanted,
+          where: `"${topKey}" > "swipium" > "env"`,
+          from: `"SWIPIUM_PROJECT_ROOT": ${JSON.stringify(pinned)}`,
+          to: `"SWIPIUM_PROJECT_ROOT": ${JSON.stringify(wanted)}`,
+          restart: `then restart ${label}.`,
+        }),
+      );
+      process.exitCode = 1;
+      return false;
+    }
     process.stdout.write(
       same
         ? `Already present in ${file} (left unchanged).\n`
@@ -797,6 +848,7 @@ export async function runInit(args: string[]): Promise<void> {
   }
 
   const cwd = resolve(parsed.cwd ?? process.cwd());
+  const command = cliCommand({ self: SELF, argv1: process.argv[1] });
   /** Preview line, or (apply) the install result for the swipium-qa skill. */
   const skillStep = (target: 'claude' | 'codex'): void => {
     if (!withSkill) return;
@@ -843,38 +895,46 @@ export async function runInit(args: string[]): Promise<void> {
       if (refuseMissingCwd()) return; // Never register for the shell's cwd instead
       const removeCmd = `claude mcp remove swipium --scope ${scope}`;
       const existing = existingClaudeEntry(scope, cwd);
+      let problem: string | undefined;
       if (existing && claudeEntryMatches(existing, cmd, claudeEnv(trustLocal))) {
         process.stdout.write(`swipium is already registered in Claude Code's ${scope} config with these settings (unchanged).\n`);
       } else if (existing) {
         // `claude mcp add` refuses to overwrite; say so and give the two commands that work.
-        process.stdout.write(
+        problem =
           `swipium is already registered in Claude Code's ${scope} config with a different command or env (left unchanged).\n` +
-            `To replace it, run:\n  ${removeCmd}\n  claude ${cmd.join(' ')}\n`,
-        );
-        process.exitCode = 1;
+          `To replace it, run:\n  ${removeCmd}\n  claude ${cmd.join(' ')}\n`;
       } else {
         const r = spawnSync('claude', cmd, { stdio: ['inherit', 'pipe', 'pipe'], encoding: 'utf8', cwd });
         if (r.stdout) process.stdout.write(r.stdout);
         if (r.stderr) process.stderr.write(r.stderr);
-        if (applyOk(r)) {
-          process.stdout.write('\nRegistered. Verifying the server starts + tools inject…\n');
-          await runVerify();
-        } else {
+        if (!applyOk(r)) {
           const notFound = (r.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
           const exists = /already exists/i.test(`${r.stdout ?? ''}${r.stderr ?? ''}`);
-          process.stdout.write(
-            notFound
-              ? `claude CLI not found on PATH. Install Claude Code, then run:\n  claude ${cmd.join(' ')}\n`
-              : exists
-                ? `swipium is already registered (scope ${scope}) and claude does not overwrite it. To replace it, run:\n  ${removeCmd}\n  claude ${cmd.join(' ')}\n`
-                : `claude registration failed (status ${r.status ?? 'n/a'}). Run manually:\n  claude ${cmd.join(' ')}\n`,
-          );
-          process.exitCode = 1;
+          problem = notFound
+            ? `claude CLI not found on PATH. Install Claude Code, then run:\n  claude ${cmd.join(' ')}\n`
+            : exists
+              ? `swipium is already registered (scope ${scope}) and claude does not overwrite it. To replace it, run:\n  ${removeCmd}\n  claude ${cmd.join(' ')}\n`
+              : `claude registration failed (status ${r.status ?? 'n/a'}). Run manually:\n  claude ${cmd.join(' ')}\n`;
         }
       }
-    } else {
-      process.stdout.write(`Preview (run with --apply to execute):\n  claude ${cmd.join(' ')}${shared}\n`);
+      skillStep('claude');
+      if (problem) {
+        // Last on screen: nothing was registered, so no "next steps" either.
+        process.stdout.write(`\n${problem}`);
+        process.exitCode = 1;
+        return;
+      }
+      await finishApply(
+        command,
+        scope === 'project'
+          ? `Restart Claude Code in ${cwd} and approve the "swipium" server when it asks (it asks once for servers from .mcp.json).`
+          : scope === 'user'
+            ? 'Restart Claude Code in your app repository (/mcp lists swipium).'
+            : `Restart Claude Code in ${cwd} (/mcp lists swipium).`,
+      );
+      return;
     }
+    process.stdout.write(`Preview (run with --apply to execute):\n  claude ${cmd.join(' ')}${shared}\n`);
     skillStep('claude');
   } else if (client === 'gemini') {
     const cmd = geminiAddArgs(scope, node);
@@ -905,8 +965,8 @@ export async function runInit(args: string[]): Promise<void> {
           return;
         }
       }
-      process.stdout.write('\nRegistered. Verifying…\n');
-      await runVerify();
+      await finishApply(command, `Restart Gemini CLI in ${scope === 'user' ? 'your app repository' : cwd} (/mcp lists swipium).`);
+      return;
     } else {
       process.stdout.write(`Preview (run with --apply):\n  gemini ${cmd.join(' ')}\nor ${manual}\n`);
     }
@@ -938,14 +998,35 @@ export async function runInit(args: string[]): Promise<void> {
       const existing = findCodexServerBlock(cur);
       if (existing !== null) {
         // Name what differs from (or is missing versus) the expected table.
-        const diff = codexBlockDiff(existing, block);
+        const pinned = codexPinnedRoot(cur);
+        const elsewhere = pinned && !sameDir(pinned.value, cwd) ? pinned : undefined;
+        // The project pin gets its own warning below, as the last thing on screen.
+        const diff = codexBlockDiff(existing, block).filter((d) => !(pinned && d.startsWith('cwd = ')));
         process.stdout.write(
           diff.length
             ? `Already present in ${cfg} (left unchanged), but it differs from the expected [mcp_servers.swipium] table:\n` +
                 diff.map((d) => `  - ${d}`).join('\n') +
                 '\nEdit those lines by hand (Codex has no command to update a server).\n'
-            : `Already present in ${cfg} (left unchanged); it matches the expected settings.\n`,
+            : `Already present in ${cfg} (left unchanged)${elsewhere ? '' : '; it matches the expected settings'}.\n`,
         );
+        if (elsewhere) {
+          skillStep('codex');
+          const line = (v: string): string => `${elsewhere.key} = ${JSON.stringify(v)}`;
+          process.stdout.write(
+            pinnedElsewhereText({
+              client: 'Codex',
+              file: cfg,
+              pinned: elsewhere.value,
+              wanted: cwd,
+              where: elsewhere.key === 'cwd' ? '[mcp_servers.swipium]' : 'the env of [mcp_servers.swipium]',
+              from: line(elsewhere.value),
+              to: line(cwd),
+              restart: 'then start a new Codex session.',
+            }),
+          );
+          process.exitCode = 1;
+          return;
+        }
       } else if (hasCodexDottedServer(cur) || tomlSanityError(`${cur}\n${block}\n`)) {
         // A swipium entry written another way (dotted keys), or anything else that would
         // make the appended file invalid: never leave Codex unable to start.
@@ -959,8 +1040,12 @@ export async function runInit(args: string[]): Promise<void> {
         process.stdout.write(`Appended to ${cfg}\n`);
       }
       skillStep('codex');
-      process.stdout.write(caveat + 'Server-side self-check:\n');
-      await runVerify();
+      await finishApply(
+        command,
+        `Start a new Codex session in ${cwd} (/mcp lists swipium).\n` +
+          '     In Codex Desktop, threads may not show custom MCP tools (openai/codex#19425). If so, use the Codex CLI.',
+      );
+      return;
     } else {
       process.stdout.write(
         `Preview (run with --apply to append to ${cfg}):\n${block}\n${CWD_NOTE}\nor register with the Codex CLI:\n${alt}\n${caveat}`,
@@ -990,24 +1075,35 @@ export async function runInit(args: string[]): Promise<void> {
     });
     if (!ok) return;
     if (apply) {
-      process.stdout.write(
-        `Reload ${isCursor ? 'Cursor' : 'VS Code'} (or its MCP server list) to start Swipium. Server-side self-check:\n`,
+      await finishApply(
+        command,
+        isCursor
+          ? `Reload Cursor with ${cwd} open, and check that swipium is on in its MCP settings.`
+          : `Reload VS Code with ${cwd} open, and trust the swipium server if it asks (MCP: List Servers shows it).`,
       );
-      await runVerify();
+      return;
     }
   } else if (client === 'claude-desktop' || client === 'windsurf') {
     const projectRoot = parsed.cwd != null ? cwd : undefined;
-    if (!(await desktopInit(client, { apply, scope, scopeGiven: parsed.scopeGiven === true, node, projectRoot, withSkill }))) return;
+    if (!(await desktopInit(client, { apply, scope, scopeGiven: parsed.scopeGiven === true, node, projectRoot, withSkill, command })))
+      return;
+    if (apply) return;
   }
 
-  process.stdout.write('\nSelf-check anytime: swipium verify\n');
+  process.stdout.write(`\nSelf-check anytime: ${command} verify\n`);
+}
+
+/** After a successful apply: check the server, then print the platform status and the next steps. */
+async function finishApply(command: string, clientStep: string, app?: string): Promise<void> {
+  const verify = await runVerify([], undefined, setupStatusText);
+  process.stdout.write(nextStepsText({ clientStep, command, verify, ...(app ? { app } : {}) }));
 }
 
 /** `init claude-desktop` / `init windsurf`: merge `mcpServers.swipium` into the app's user-wide
  *  config. Returns false when refused (exit status already set). */
 async function desktopInit(
   client: DesktopClient,
-  o: { apply: boolean; scope: string; scopeGiven: boolean; node: string; projectRoot?: string; withSkill: boolean },
+  o: { apply: boolean; scope: string; scopeGiven: boolean; node: string; projectRoot?: string; withSkill: boolean; command: string },
 ): Promise<boolean> {
   const label = client === 'claude-desktop' ? 'Claude Desktop' : 'Windsurf';
   if (o.scopeGiven && o.scope !== 'user') {
@@ -1055,8 +1151,12 @@ async function desktopInit(
   });
   if (!ok) return false;
   if (o.apply) {
-    process.stdout.write(`${notes.join('\n')}\nRestart ${label} (or refresh its MCP servers) to start Swipium. Server-side self-check:\n`);
-    await runVerify();
+    process.stdout.write(`${notes.join('\n')}\n`);
+    await finishApply(
+      o.command,
+      `Restart ${label}${client === 'windsurf' ? ' (or refresh its MCP servers)' : ''}.`,
+      o.projectRoot ? undefined : 'the app at <absolute path to your app>',
+    );
   }
   return true;
 }
