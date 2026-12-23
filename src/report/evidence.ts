@@ -88,6 +88,7 @@ export function evidenceKindForNote(note: EvidenceNote): EvidenceKind {
     case 'smoke':
       // A visual-only smoke (no UI tree) judged a screenshot, not the tree.
       return note.method === 'visual' ? labelFromFields(note) : 'structured_locator';
+    case 'first_run':
     case 'explore':
       return 'structured_locator';
     case 'agent':

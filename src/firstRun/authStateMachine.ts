@@ -31,7 +31,8 @@ export function chooseAuthIntent(purpose: ScreenPurpose, session: Session, gener
   return generationAllowed ? 'create_account' : 'login';
 }
 
-function findSubmit(elements: SnapshotElement[], intent: AuthIntent): SnapshotElement | undefined {
+/** The control that submits an auth form (never a field, never a third-party sign-in). */
+export function findSubmit(elements: SnapshotElement[], intent: AuthIntent): SnapshotElement | undefined {
   const re = intent === 'create_account' ? SUBMIT_CREATE : SUBMIT_LOGIN;
   // Prefer a non-field clickable button matching the verb; exclude editable fields. Never a
   // third-party / OS sign-in ("Sign up with Apple" opened the iOS Apple Account alert).

@@ -38,7 +38,7 @@ const FIELD_RULES: Array<{ field: FieldKind; re: RegExp }> = [
   { field: 'confirm_password', re: /\b(confirm|repeat|re-?enter)\s*pass/i },
   { field: 'password', re: /\b(pass(word)?|secret|pwd)\b/i },
   { field: 'username', re: /\b(user\s?name|handle|nickname|display\s*handle)\b/i },
-  { field: 'email', re: /\b(e-?mail|login|account)\b/i },
+  { field: 'email', re: /\b(e-?mail|login|account)\b|^\s*[^\s@]+@[^\s@]+\.[^\s@]+\s*$/i }, // or an address typed into a field with no other hint
   { field: 'otp', re: /\b(otp|code|2fa|mfa|verification|verify)\b/i },
   { field: 'first_name', re: /\b(first\s*name|given\s*name)\b/i },
   { field: 'last_name', re: /\b(last\s*name|family\s*name|surname)\b/i },
@@ -88,6 +88,17 @@ export function requiredInputsFor(elements: SnapshotElement[]): InputRequirement
   });
 }
 
+const ADVANCE_LABEL =
+  /^(?:(?:get\s+started|let'?s\s+go|got\s+it|start(?:\s+(?:now|using\b.*))?|done|finish|next(?:\s+(?:step|page|slide))?|(?:take|start)\s+(?:a|the)\s+tour)\W*|skip\b.{0,24}|(?:maybe\s+later|not\s+now|no\s+thanks)\W*|continue\b(?!\s+(?:watching|reading|listening|shopping|learning|playing|with|where)).{0,24})$/i;
+const ADVANCE_ID = /(?:^|[:/_-])(?:next|skip|continue|get_?started)(?:_?(?:button|btn))?$/i;
+
+/** A control that moves an onboarding flow on ("Next", "Skip for now", "Get started"), as opposed to
+ *  content that happens to contain the word ("Next meeting", "Continue watching"). */
+export function isAdvanceControl(el: Pick<SnapshotElement, 'clickable' | 'label' | 'text' | 'id' | 'role'>): boolean {
+  if (!el.clickable || /EditText|TextField|TextInput|text-field/i.test(el.role)) return false;
+  return [el.label, el.text].some((t) => !!t && ADVANCE_LABEL.test(t.trim())) || ADVANCE_ID.test(el.id ?? '');
+}
+
 function visibleTextOf(obs: ScreenObservation): string {
   if (obs.visibleText) return obs.visibleText;
   return obs.elements
@@ -102,7 +113,10 @@ const REGISTER = /\b(sign\s?up|create\s+(an?\s+|your\s+)?account|register|join n
 const CREDENTIAL_SETUP =
   /\b(create\s+(a\s+)?password|set\s+(a\s+|your\s+)?password|choose\s+(a\s+)?password|create\s+(a\s+)?username|choose\s+(a\s+)?username|set\s+up\s+(your\s+)?(login|credentials?)|credential\s+setup)\b/i;
 const OTP = /\b(verification code|one-?time|enter the code|otp|magic link|we sent|6-digit|verify your (email|phone|number))\b/i;
-const ONBOARDING = /\b(get started|next|skip|continue|welcome|let'?s go|swipe|tour|set up your)\b/i;
+// "Welcome", "next", "skip" and "continue" are ordinary words too ("Welcome back", "Next meeting"):
+// they only mean onboarding next to a control that moves the flow on (isAdvanceControl).
+const ONBOARDING = /\b(get started|let'?s go|swipe|tour|set up your)\b/i;
+const ONBOARDING_WEAK = /\b(next|skip|continue|welcome)\b/i;
 // Paywall copy: an offer (subscribe / trial / restore / billing period) or a price. "Premium",
 // "upgrade", "unlock" or "monthly" alone are not enough: a freemium home shows "Go Premium" too.
 const PAYWALL_OFFER =
@@ -113,7 +127,14 @@ export function hasPaywallCopy(text: string): boolean {
   return PAYWALL_OFFER.test(text) || PRICE.test(text);
 }
 const PERMISSION = /\b(allow|don'?t allow|while using the app|location|camera|microphone|notifications?|photos|contacts|bluetooth)\b/i;
+// A plan or a purchase. A price without any of these on a signed-in screen is content ("Balance $120.50").
+const PLAN_WORDS = /\b(?:pro|premium|plus|plans?|upgrade|unlock|trial|buy|purchase|membership|only)\b/i;
 const HOME = /\b(home|feed|dashboard|explore|search|profile|settings|library|inbox|for you)\b/i;
+// Copy only a signed-in user sees. Strong: a way to sign out. Weak: their own things, or a greeting;
+// those also show on landing and login pages, so they count only without sign-in / sign-up copy.
+const SIGNED_IN = /\b(?:log|sign)[\s-]?out\b/i;
+const SIGNED_IN_WEAK =
+  /\b(?:my\s+(?:tasks?|orders?|account|accounts|profile|bookings?|trips?|lists?|projects?|courses?|library|files?|cards?|wallet|day|plan|team|teams|messages?|appointments?|activity)|balance|transactions?|welcome back|good (?:morning|afternoon|evening))\b/i;
 const SETTINGS = /\b(settings|preferences|account settings|privacy|notifications)\b/i;
 const ERROR = /\b(something went wrong|unfortunately|has stopped|isn'?t responding|render error|unhandled|red\s?box|try again later)\b/i;
 
@@ -135,6 +156,18 @@ export function classifyCurrentScreen(obs: ScreenObservation): ScreenClassificat
   const hasRegister = REGISTER.test(text);
   const hasUsername = requiredInputs.some((i) => i.field === 'username');
   const hasCredentialSetupCopy = CREDENTIAL_SETUP.test(text);
+
+  const hasPhone = requiredInputs.some((i) => i.field === 'phone');
+  const advance = obs.elements.some(isAdvanceControl);
+  const emailStep =
+    !hasPassword &&
+    !hasOtpField &&
+    (hasEmail || hasPhone || (hasUsername && hasLogin)) &&
+    (hasLogin || hasRegister || /\bcontinue\b/i.test(text));
+  const credentialForm = hasPassword || emailStep;
+  const signedIn = !credentialForm && SIGNED_IN.test(text);
+  const signedInWeak = !credentialForm && !hasLogin && !hasRegister && SIGNED_IN_WEAK.test(text);
+  const homeCopy = !credentialForm && HOME.test(text);
 
   // Scored candidates: pick the strongest.
   const scores: Partial<Record<ScreenPurpose, number>> = {};
@@ -168,23 +201,33 @@ export function classifyCurrentScreen(obs: ScreenObservation): ScreenClassificat
     else note('login', 1.5, 'email+password fields without explicit verb');
   } else if (hasPassword) {
     note(hasRegister ? 'create_account' : 'login', 1.5, 'password field present');
+  } else if (emailStep) {
+    // The first screen of a two-step login or sign-up: only the email (or phone), then "Continue".
+    const purpose = hasLogin === hasRegister ? 'login_or_create_account' : hasRegister ? 'create_account' : 'login';
+    note(purpose, 2.5, 'email-only sign-in / sign-up step');
   } else {
     if (hasLogin) note('login', 1, 'sign-in copy (no detected password field yet)');
     if (hasRegister) note('create_account', 1, 'register/create-account copy');
   }
 
   // Other gates.
-  const paywallCopy = hasPaywallCopy(text);
+  const contentPrice = !PAYWALL_OFFER.test(text) && (signedIn || ((signedInWeak || homeCopy) && !PLAN_WORDS.test(text)));
+  const paywallCopy = hasPaywallCopy(text) && !contentPrice;
   if (paywallCopy) note('paywall', 3, 'subscribe/trial/restore/price copy');
   if (PERMISSION.test(text) && /\b(allow|don'?t allow|while using)\b/i.test(text))
     note('permissions_prompt', 2.5, 'permission dialog copy');
-  if (ONBOARDING.test(text) && !hasPassword) note('onboarding', 2, 'onboarding/get-started/next/skip copy');
+  const onboardingCopy = advance ? ONBOARDING.test(text) || ONBOARDING_WEAK.test(text) : ONBOARDING.test(text);
+  if (onboardingCopy && !hasPassword && (advance || !(signedIn || signedInWeak || homeCopy)))
+    note('onboarding', 2, 'onboarding/get-started/next/skip copy');
   // A screen under an alert is not home or settings: "Sign in to your Apple Account: Close / Settings"
   // over a sign-up screen read as home.
   if (obs.alert) blockedReasons.push(`an alert ("${obs.alert.title}") covers the screen`);
   else {
     if (SETTINGS.test(text)) note('settings', 1, 'settings/preferences copy');
-    if (HOME.test(text) && !hasPassword && !paywallCopy) note('home', 1.5, 'home/feed/dashboard/tabs with no blocking gate');
+    if (homeCopy && !paywallCopy) note('home', 1.5, 'home/feed/dashboard/tabs with no blocking gate');
+    // With "Next" / "Skip" on screen it can still be a tour over the home: then the copy decides.
+    if (signedIn && !advance) note('home', 2.5, 'a log out control: signed in');
+    else if (signedInWeak && !advance && !paywallCopy && !homeCopy) note('home', 1.5, 'signed-in copy (own items, balance, greeting)');
   }
 
   // Static app-map candidates corroborate a purpose.

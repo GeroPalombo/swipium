@@ -1,0 +1,159 @@
+// Did the login go through? Pure helpers the first-run runner uses after it presses the submit
+// button: is the same form still up, is the app still loading, did it refuse the data. PURE: they
+// read an observed screen, never the device.
+
+import type { RawNode } from '../snapshot/parse.js';
+import type { SnapshotElement } from '../drivers/Driver.js';
+import { classifyCurrentScreen, requiredInputsFor } from './classifyScreen.js';
+import type { AuthIntent } from './authStateMachine.js';
+import type { InputRequirement, ScreenPurpose } from './types.js';
+
+/** What the helpers need of an observation. */
+export interface WatchedScreen {
+  elements: SnapshotElement[];
+  visibleText: string;
+  foreground: string;
+  nodes?: RawNode[];
+  /** The UI tree could not be read (different from a tree that is empty). */
+  dumpFailed?: boolean;
+}
+
+/** A form as it was when its submit button was pressed. */
+export interface AuthSubmission {
+  at: number;
+  intent: AuthIntent;
+  /** A password went with it (false: the email step of a two-step login). */
+  secure: boolean;
+  hadConfirm: boolean;
+  fieldIds: string[];
+  fieldCount: number;
+  labels: Set<string>;
+  text: string;
+  /** The app the form was in (a web login can live in a browser tab). */
+  owner: string;
+  /** The app was seen refusing the data (kept: a snackbar or an alert goes away). */
+  rejected?: boolean;
+}
+
+const LOGIN_COPY = /\b(sign\s?in|log\s?in)\b/i;
+const REGISTER_COPY = /\b(sign\s?up|register|create\s+(an?\s+|your\s+)?account)\b/i;
+
+const PIN_COPY = /\b(?:pin|pass\s?code|unlock\s+code|security\s+question)\b/i;
+
+/** After a login the app asks for a different secret (a PIN, a passcode): past the login form, but
+ *  nothing Swipium has a value for. */
+export function asksForAnotherSecret(s: WatchedScreen, sub: AuthSubmission): boolean {
+  return PIN_COPY.test(s.visibleText) && !PIN_COPY.test(sub.text) && !LOGIN_COPY.test(s.visibleText);
+}
+
+const ownerOf = (foreground: string) => foreground.split('/')[0];
+
+const isSecret = (f: InputRequirement) => f.field === 'password' || f.field === 'confirm_password';
+const fieldId = (f: InputRequirement) => (f.locator?.strategy === 'id' ? (f.locator.value ?? '') : '');
+
+/** The fixed words of a screen: field values and hints left out, so typing doesn't change them. */
+function staticLabels(elements: SnapshotElement[]): Set<string> {
+  const fields = new Set(requiredInputsFor(elements).map((f) => f.ref));
+  return new Set(
+    elements
+      .filter((e) => !fields.has(e.ref))
+      .map((e) => (e.label || e.text || '').trim().toLowerCase())
+      .filter(Boolean),
+  );
+}
+
+export function captureSubmission(s: WatchedScreen, intent: AuthIntent, at = Date.now()): AuthSubmission {
+  const fields = requiredInputsFor(s.elements);
+  return {
+    at,
+    intent,
+    secure: fields.some(isSecret),
+    hadConfirm: fields.some((f) => f.field === 'confirm_password'),
+    fieldIds: fields.map(fieldId),
+    fieldCount: fields.length,
+    labels: staticLabels(s.elements),
+    text: s.visibleText,
+    owner: ownerOf(s.foreground),
+  };
+}
+
+/** The submit handed over to another app (a browser tab for single sign-on). */
+export function movedToAnotherApp(s: WatchedScreen, sub: AuthSubmission): boolean {
+  const now = ownerOf(s.foreground);
+  return !!now && now !== 'unknown' && sub.owner !== 'unknown' && now !== sub.owner;
+}
+
+/** Is the form that was submitted still on screen? A later step of the same flow (the password after
+ *  the email, "confirm your password", the login after a sign-up) is not. */
+export function stillOnForm(s: WatchedScreen, sub: AuthSubmission): boolean {
+  const fields = requiredInputsFor(s.elements);
+  if (!fields.length) return false;
+  const secure = fields.some(isSecret);
+  if (secure !== sub.secure) return false;
+  if (!sub.hadConfirm && fields.some((f) => f.field === 'confirm_password')) return false;
+  const now = staticLabels(s.elements);
+  const kept = [...sub.labels].filter((l) => now.has(l)).length;
+  const sameWords = !sub.labels.size || kept / sub.labels.size >= 0.5;
+  if (sub.intent === 'login' && sub.secure) {
+    // Any password form right after a login is the login, whatever changed around it, unless the
+    // screen now asks for something else (a code, a new password).
+    if (sameWords) return true;
+    if (asksForAnotherSecret(s, sub)) return false;
+    const purpose = classifyCurrentScreen(s).purpose;
+    return purpose !== 'otp_or_email_verification' && !(purpose === 'credential_setup' && !LOGIN_COPY.test(s.visibleText));
+  }
+  const toLogin =
+    REGISTER_COPY.test(sub.text) && !REGISTER_COPY.test(s.visibleText) && LOGIN_COPY.test(s.visibleText) && sub.intent === 'create_account';
+  if (toLogin) return false;
+  const ids = fields.map(fieldId);
+  const sameFields = fields.length === sub.fieldCount && ids.every((id, i) => id === sub.fieldIds[i]);
+  return sameFields && sameWords;
+}
+
+const BUSY_CLS = /ProgressBar|ActivityIndicator|Lottie/i;
+const BUSY_TEXT = /^\s*(?:loading|please wait|signing (?:you )?in|logging (?:you )?in|just a (?:moment|second)|cargando)\b/i;
+/** Screens that are a destination: a spinner on them is content loading, not the login. */
+const REACHED: ReadonlySet<ScreenPurpose> = new Set([
+  'home',
+  'feature',
+  'settings',
+  'onboarding',
+  'paywall',
+  'permissions_prompt',
+  'otp_or_email_verification',
+  'error',
+]);
+
+export function hasBusyIndicator(s: WatchedScreen): boolean {
+  return (s.nodes ?? []).some((n) => BUSY_CLS.test(n.cls) || n.attrs.indeterminate === 'true' || BUSY_TEXT.test(n.text || n.desc));
+}
+
+/** A blank tree, or a spinner with hardly anything else. */
+export function isLoadingScreen(s: WatchedScreen): boolean {
+  if (s.dumpFailed) return false;
+  if (!s.elements.some((e) => e.clickable || (e.text || e.label || '').trim())) return true;
+  if (!hasBusyIndicator(s) || s.elements.filter((e) => e.clickable).length > 2) return false;
+  return !REACHED.has(classifyCurrentScreen(s).purpose);
+}
+
+// The app refused the DATA (a tester's problem) vs. something else went wrong (the app's problem).
+const REJECTED =
+  /\b(?:(?:invalid|incorrect|wrong|unknown|bad)\s+(?:\w+\s+){0,3}?(?:e-?mail|password|passcode|credentials?|log\s?in|user\s?name|user|account|details)|(?:e-?mail|password|credentials?|user\s?name|account|user)\b[^.!?\n]{0,40}?\b(?:(?:is|are|was|were)\s+(?:invalid|incorrect|wrong|not\s+(?:valid|correct|recogni[sz]ed|registered|found))|(?:do(?:es)?\s?n[o']?t|did\s?n[o']?t|do(?:es)?\s+not|did\s+not)\s+(?:match|exist)|not\s+found|already\s+(?:exists|registered|taken|in\s+use)|is\s+taken|too\s+(?:weak|short|common))|(?:no|could\s?n[o']t\s+find\s+(?:an?|your))\s+account|account\s+(?:is\s+)?(?:locked|disabled|suspended)|too\s+many\s+(?:failed\s+)?attempts)/i;
+const BROKEN =
+  /\b(?:something\s+went\s+wrong|(?:network|server|connection|internal|unexpected|unknown)\s+error|error|failed|failure|time(?:d)?\s?out|offline|no\s+(?:internet|connection)|try\s+again|(?:could\s?n[o']t|could\s+not|can\s?not|can't|unable\s+to)\s+(?:reach|connect|load|log|sign|complete|process))\b/i;
+
+function newMatch(re: RegExp, now: string, before: string): boolean {
+  const all = new RegExp(re.source, 'gi');
+  const old = new Set([...before.matchAll(all)].map((m) => m[0].toLowerCase()));
+  return [...now.matchAll(all)].some((m) => !old.has(m[0].toLowerCase()));
+}
+
+/** Copy that was not there before the submit and says the credentials were refused. */
+export function showsRejection(text: string, sub: AuthSubmission): boolean {
+  return newMatch(REJECTED, text, sub.text);
+}
+
+/** Copy that was not there before the submit and says the app failed. */
+export function showsFailure(text: string, sub: AuthSubmission): boolean {
+  return newMatch(BROKEN, text, sub.text);
+}

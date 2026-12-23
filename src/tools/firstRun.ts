@@ -163,6 +163,7 @@ export function registerFirstRun(server: McpServer, sessions: SessionStore): voi
         evidence: res.evidenceUris,
         pathTaken: res.pathTaken,
         accountOutcome: res.accountOutcome,
+        loginOutcome: res.loginOutcome ?? null,
         nextRecommendedTool: res.nextRecommendedTool ?? null,
         needsInput: res.needsInput ?? null,
       };
@@ -171,6 +172,9 @@ export function registerFirstRun(server: McpServer, sessions: SessionStore): voi
         `🚦 first-run ${res.state}: ${res.steps.length} screen(s); path: ${res.pathTaken}; account: ${res.accountOutcome}\n` +
         `environment: ${res.environment.environment} (prodRisk=${res.environment.productionRisk}); generated account ${res.decision.allowed ? 'allowed' : 'refused'}\n` +
         `reason: ${res.stoppedReason}` +
+        (res.loginOutcome
+          ? `\n${res.loginOutcome.workflow.replace('_', ' ')}: ${res.loginOutcome.outcome}: ${res.loginOutcome.reason}`
+          : '') +
         (res.generatedVariables.length ? `\ngenerated: ${res.generatedVariables.map((g) => `${g.varName}=${g.value}`).join(', ')}` : '') +
         (res.mapArtifactUri ? `\napp-map: ${res.mapArtifactUri}` : '') +
         (res.nextRecommendedTool ? `\nnext: ${res.nextRecommendedTool}` : '');

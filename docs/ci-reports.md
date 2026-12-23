@@ -387,7 +387,10 @@ high-severity finding (empty, with `tests="0"`, when there are none). Since 2.4.
   `BUILD_FAILED`, ...). So is the synthetic `swipium: not tested` case a run that never reached the
   app, or reached it but exercised nothing, adds to the workflows suite (see
   [Release-gate policy](#release-gate-policy)). Test checks can turn red on these.
-- `blocked`, `skipped` and `not_applicable` are `<skipped message="blocked: <reason>">` (`skipped:
+- **A required flow that did not pass is `<failure type="REQUIRED_FLOW_NOT_PASSED">`**, even though
+  its outcome is `blocked`: a login button that does nothing turns the build red (see
+  [Required flows](#required-flows)).
+- Any other `blocked`, and `skipped` and `not_applicable`, are `<skipped message="blocked: <reason>">` (`skipped:
   …`, `not applicable: …`).
 - An agent's `qa_note` pass that no Swipium check or device evidence backs is
   `<skipped message="unverified manual claim (…)">`, never a passing testcase.
@@ -451,9 +454,10 @@ the HTML report.
 
 **GitHub summary** is failure first, in this order:
 
-1. the risk badge and the gate line (`✅ PASS` or `❌ BLOCK`, with the policy reason);
+1. the risk badge, what the run tested (`Tested: launch and login. Not covered: the rest of the
+   app.`) and the gate line (`✅ PASS` or `❌ BLOCK`, with the policy reason);
 2. for a run that tested nothing, `Not tested: <reason> (<code>)` and the path of the log to read
-   (or `No log captured.`); otherwise up to 20 failures, each with its workflow, failing step
+   (or `No log captured.`); otherwise up to 20 failures (required flows that did not pass included), each with its workflow, failing step
    (`step #12 tap "Pay"`), failure code and reason, and `(flaky)` when attempts disagreed;
 3. the next action, then the counts (`Findings: N high · N medium · N low` and the `Workflows:`
    tally);
@@ -516,6 +520,11 @@ finding:
   finding still blocks after the flow passes on a retry. `qa_flow_run { repeat: N }` is one attempt
   and still records its first failure. The CLI applies the same rule to reports saved by older
   versions, so an old report can flip to PASS when re-rendered.
+- **First-run and login results are the exception: their last attempt counts, whatever it is.** A
+  login that got stuck after an earlier pass is stuck, and `blocked` is how a first run says so. They
+  only replace each other (a flow or an agent note called `login` is another outcome).
+- **A required flow has to pass.** An outcome with `required: true` that did not end in a pass is a
+  failed workflow with the code `REQUIRED_FLOW_NOT_PASSED`. See [Required flows](#required-flows).
 - A failed workflow's code is the failure code of its first failing step, else its category, else
   `UNKNOWN`.
 - A finding's code is its failure code, else its kind.
@@ -582,8 +591,41 @@ finding:
 - A Swipium-generated flow that fails on a locator step is reported as automation drift (coverage
   `BLOCKED`, risk `caution`), not an app failure, but the gate still counts it as a failed workflow
   with its step's code (for example `ELEMENT_NOT_FOUND`), because the flow is broken. List that code
-  in `warnOn` to only warn, or repair the flow with `qa_flow_repair`. A `blocked` workflow, such as
-  one missing test data, never fails the gate.
+  in `warnOn` to only warn, or repair the flow with `qa_flow_repair`. A `blocked` workflow that is
+  not required, such as one missing test data, never fails the gate.
+
+### Required flows
+
+`qa_test_this` and `qa_first_run` record what came of getting into the app: one `first_run` result,
+and a `login` (or `create_account`) result when credentials were submitted. Credentials go in once,
+and the app gets 20 s to leave the form.
+
+| What happened | Result | Gate |
+| --- | --- | --- |
+| Reached the home, or left the login | `pass` | passes |
+| Still on the login after 20 s (dead button, endless spinner, server error), or back on it | `blocked`, required | **fails** |
+| A first-run control that changes nothing, or the time or step cap | `blocked`, required | **fails** |
+| The app closed on the way | `blocked`, required, plus a crash finding | **fails** |
+| No credentials, a one-time code or PIN, rejected credentials, a screen that waits for an answer | `blocked`, `missing_test_data` | passes |
+| A permission prompt, a paywall, an alert or an unknown screen; the session budget ran out | `blocked` | passes |
+| Creating an account was refused (production-like environment) | `skipped` | passes |
+
+Every one of these but a pass is release risk `caution` at least. A required result is never recorded
+as `fail`: Swipium can't tell a broken button from a backend that is down, so the report shows the
+evidence and says what to check. Swipium knows credentials were rejected only when the app says so on
+screen: a message shown in an Android toast can't be read, and reads as a stuck login.
+
+To go back to a warning:
+
+```json
+{ "blockOn": ["native_crash"], "warnOn": ["required_flow_not_passed"] }
+```
+
+`blockOn` must not be empty (an empty list blocks everything) and must not hold
+`failed_required_flow`, which matches every failure and is checked before `warnOn`. If you already
+have a `blockOn` list, keep its codes and only add the `warnOn` entry.
+
+### The policy file
 
 ```json
 {
