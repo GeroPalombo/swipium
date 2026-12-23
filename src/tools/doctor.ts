@@ -128,9 +128,9 @@ export function registerDoctor(server: McpServer): void {
       inputSchema: {
         platform: z.enum(['android', 'ios', 'both']).optional().describe('Default both on macOS (ready if either is), else android.'),
         client: z.enum(['claude', 'gemini', 'codex', 'cursor', 'vscode']).optional().describe('Tailor setup hints to this MCP client.'),
-        expectedToolCount: z.number().optional().describe('Tool count you expect; a mismatch means a stale client.'),
-        expectedVersion: z.string().optional().describe('Version you expect; a mismatch means a stale client.'),
-        expectedSchemaHash: z.string().optional().describe('Surface hash you expect; a mismatch means a stale client.'),
+        expectedToolCount: z.number().optional().describe('expected*: a mismatch means a stale client.'),
+        expectedVersion: z.string().optional(),
+        expectedSchemaHash: z.string().optional(),
       },
     },
     async ({ platform, client, expectedToolCount, expectedVersion, expectedSchemaHash }) => {

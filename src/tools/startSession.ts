@@ -123,8 +123,7 @@ export function registerStartSession(server: McpServer, sessions: SessionStore):
             maxSnapshotFailures: z.number().optional(),
             maxNoChangeActions: z.number().optional(),
           })
-          .optional()
-          .describe('Override default budget caps.'),
+          .optional(),
         fixtures: z
           .array(z.looseObject({ name: z.string() }))
           .optional()

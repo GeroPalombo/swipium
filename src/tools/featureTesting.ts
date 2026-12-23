@@ -110,13 +110,13 @@ export function registerFeatureTesting(server: McpServer, sessions: SessionStore
         'Without sessionId it bootstraps from projectRoot (consent-gated). Auth, paywall, or missing-fixture gates report blocked, not ' +
         'failed.',
       inputSchema: {
-        sessionId: z.string().optional().describe('Prepared session (else bootstrap from projectRoot).'),
+        sessionId: z.string().optional(),
         projectRoot: z.string().optional(),
-        feature: z.string().describe('The feature to test, in natural language.'),
+        feature: z.string(),
         mode: z
           .enum(['plan', 'execute', 'interactive'])
           .optional()
-          .describe('execute (default, job) | plan (read-only) | interactive (until the first question).'),
+          .describe('execute (default) | plan | interactive (until the first question).'),
         platform: z.enum(['android', 'ios']).optional(),
         device: z.string().optional().describe('Device/simulator to bootstrap on.'),
         consentId: z.string().optional().describe('Bootstrap consent (boot/install/launch).'),
@@ -125,11 +125,8 @@ export function registerFeatureTesting(server: McpServer, sessions: SessionStore
         allowAdversarial: z.boolean().optional(),
         maxScreens: z.number().optional().describe('Default 8.'),
         maxActions: z.number().optional().describe('Default 20.'),
-        timeoutMs: z
-          .number()
-          .optional()
-          .describe('Ignored (kept for compatibility): the run is bounded by maxScreens / maxActions; poll qa_job_status.'),
-        generateCases: z.boolean().optional().describe('Generate test cases (default true).'),
+        timeoutMs: z.number().optional().describe('Ignored; maxScreens / maxActions bound the run.'),
+        generateCases: z.boolean().optional().describe('Default true.'),
         includeCode: z.boolean().optional(),
         limit: z.number().optional(),
       },
