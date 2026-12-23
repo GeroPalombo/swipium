@@ -1,0 +1,123 @@
+name: Wrong verdict
+description: The report passed something that is broken, or failed something that works.
+labels: ['bug']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This issue is public.** Do not paste credentials, tokens, one-time codes, customer data or private app data. Screenshots, screen recordings, UI trees and logs can contain them: Swipium never redacts screenshots, so check every file before you attach it.
+
+        Found a security problem? Do not open an issue. Follow the [security policy](https://github.com/GeroPalombo/swipium/blob/main/SECURITY.md).
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What went wrong
+      options:
+        - It passed, but the app is broken (false pass)
+        - It failed or was blocked, but the app works (false failure)
+        - A fix check gave the wrong state
+        - The report says something was tested that was not
+    validations:
+      required: true
+  - type: textarea
+    id: reported
+    attributes:
+      label: What Swipium reported
+      description: 'The verdict, and the `Tested: ... Not covered: ...` line.'
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What the app really does
+      description: How you know. Say what you see when you do the same steps by hand.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps or flow
+      description: 'The prompt, the tool call or the flow YAML. Keep secrets as `${SWIPIUM_TEST_PASSWORD}`.'
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Swipium version
+      description: Run `npx -y swipium --version`.
+      placeholder: '2.6.0'
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      description: Name and version.
+      placeholder: 'macOS 26.1, Ubuntu 24.04'
+    validations:
+      required: true
+  - type: dropdown
+    id: client
+    attributes:
+      label: Client
+      options:
+        - Claude Code
+        - Codex
+        - Gemini CLI
+        - Cursor
+        - VS Code
+        - Claude Desktop
+        - Windsurf
+        - Other (say which below)
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Android Emulator
+        - iOS Simulator with WebDriverAgent
+        - iOS Simulator without WebDriverAgent
+        - Both
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: failure-code
+    attributes:
+      label: failureCode
+      description: The code in the tool result or report, if there is one.
+      placeholder: 'WDA_UNREACHABLE'
+    validations:
+      required: false
+  - type: textarea
+    id: report-head
+    attributes:
+      label: Head of the report
+      description: 'The lines from `RELEASE RISK` on, as your agent showed them or from `report.md`. They name your screens and flows and end with local file paths: remove what is private.'
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: verify
+    attributes:
+      label: Output of verify
+      description: 'Run `npx -y swipium verify --json` in a terminal. Read it before you paste it: it can contain local paths with your user name, and the names of your emulators. Replace what you do not want public.'
+      render: json
+    validations:
+      required: false
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: 'Other client, app framework, device and OS version, redacted evidence.'
+    validations:
+      required: false
+  - type: checkboxes
+    id: private-data
+    attributes:
+      label: Private data
+      options:
+        - label: I checked the text and files above, and they contain no credentials, tokens or private app data.
+          required: true

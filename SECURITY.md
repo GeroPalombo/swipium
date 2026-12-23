@@ -42,7 +42,7 @@ Swipium is a local stdio MCP server for Android Emulators and iOS Simulators. `T
 describes the full model, including its residual risks. In short:
 
 - **Consent for privileged actions.** Builds, Metro, emulator and simulator boots, app installs,
-  data wipes, seeds, recordings, network changes, OCR and non-loopback WebDriverAgent all need
+  data wipes, fix checks, seeds, recordings, network changes, OCR and non-loopback WebDriverAgent all need
   consent. Each consent is single-use, bound to the exact action, target and session, and expires
   after 30 minutes. See [docs/concepts.md](docs/concepts.md#consent).
 - **Real user prompts where possible.** If your MCP client supports form elicitation, Swipium asks
@@ -77,7 +77,10 @@ describes the full model, including its residual risks. In short:
   are not passed to the tools Swipium starts, such as builds, Metro and adb; only fixture seed
   scripts get them.
 - **Local only.** Session data lives under `~/.swipium/runs/` with owner-only permissions on POSIX.
-  Swipium opens no network listener, and it exits when the client closes stdin.
+  Fix check records, flows and the app map live in the project's `.swipium/` folder. Swipium opens
+  no network listener, and it exits when the client closes stdin. The WebDriverAgent it starts for
+  iOS takes commands on 127.0.0.1 only, but its screen stream listens on every network interface,
+  so use a firewall on untrusted networks.
 - **Bounded responses.** Errors cap any caller input they echo, and `resources/read` and
   `qa_get_artifact` cap what they return (text 1 MB, binaries 8 MB), so an oversized argument or
   artifact can't push a response past a client's read buffer.

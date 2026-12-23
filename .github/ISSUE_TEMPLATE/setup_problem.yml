@@ -1,0 +1,109 @@
+name: Setup problem
+description: Installing Swipium, connecting a client, or getting an emulator, simulator or WebDriverAgent to work.
+labels: ['question']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This issue is public.** Do not paste credentials, tokens, one-time codes, customer data or private app data. Screenshots, screen recordings, UI trees and logs can contain them: Swipium never redacts screenshots, so check every file before you attach it.
+
+        Found a security problem? Do not open an issue. Follow the [security policy](https://github.com/GeroPalombo/swipium/blob/main/SECURITY.md).
+  - type: markdown
+    attributes:
+      value: |
+        These pages cover the common cases: [requirements](https://github.com/GeroPalombo/swipium/blob/main/docs/requirements.md), [client setup](https://github.com/GeroPalombo/swipium/blob/main/docs/mcp-server.md#client-setup), [troubleshooting](https://github.com/GeroPalombo/swipium/blob/main/docs/troubleshooting.md).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What does not work
+      description: The step where you are stuck and the exact message.
+    validations:
+      required: true
+  - type: textarea
+    id: tried
+    attributes:
+      label: What you tried
+      description: 'Commands you ran, such as `npx -y swipium init claude --apply`, and whether you restarted the client.'
+    validations:
+      required: false
+  - type: input
+    id: version
+    attributes:
+      label: Swipium version
+      description: Run `npx -y swipium --version`.
+      placeholder: '2.6.0'
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      description: Name and version.
+      placeholder: 'macOS 26.1, Ubuntu 24.04'
+    validations:
+      required: true
+  - type: input
+    id: node
+    attributes:
+      label: Node.js version
+      description: Run `node --version`.
+      placeholder: 'v24.1.0'
+    validations:
+      required: true
+  - type: dropdown
+    id: client
+    attributes:
+      label: Client
+      options:
+        - Claude Code
+        - Codex
+        - Gemini CLI
+        - Cursor
+        - VS Code
+        - Claude Desktop
+        - Windsurf
+        - Other (say which below)
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Android Emulator
+        - iOS Simulator with WebDriverAgent
+        - iOS Simulator without WebDriverAgent
+        - Both
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: failure-code
+    attributes:
+      label: failureCode
+      description: The code in the tool result or report, if there is one.
+      placeholder: 'WDA_UNREACHABLE'
+    validations:
+      required: false
+  - type: textarea
+    id: verify
+    attributes:
+      label: Output of verify
+      description: 'Run `npx -y swipium verify --json` in a terminal. Read it before you paste it: it can contain local paths with your user name, and the names of your emulators. Replace what you do not want public.'
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: 'Other client, your client config without secrets, redacted logs.'
+    validations:
+      required: false
+  - type: checkboxes
+    id: private-data
+    attributes:
+      label: Private data
+      options:
+        - label: I checked the text and files above, and they contain no credentials, tokens or private app data.
+          required: true
