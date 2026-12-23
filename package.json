@@ -3,11 +3,15 @@
   "mcpName": "io.github.GeroPalombo/swipium",
   "version": "2.6.0",
   "private": false,
-  "description": "Mobile QA on local Android Emulators and iOS Simulators: autopilot tests, evidence, reports. An MCP server that also builds app maps and generated test suites.",
+  "description": "Mobile testing MCP server for coding agents: QA apps on a local Android Emulator or iOS Simulator. Runs smoke tests, checks login, reproduces bugs, compares a fix before and after, and writes reports with screenshots.",
   "keywords": [
     "mcp",
+    "mcp-server",
     "model-context-protocol",
     "mobile-testing",
+    "mobile-app-testing",
+    "mobile-qa",
+    "qa",
     "qa-automation",
     "android-emulator",
     "ios-simulator",
@@ -16,10 +20,7 @@
     "test-automation",
     "e2e-testing",
     "react-native-testing",
-    "flutter-testing",
-    "app-map",
-    "test-suites",
-    "developer-tools"
+    "flutter-testing"
   ],
   "license": "MIT",
   "type": "module",
