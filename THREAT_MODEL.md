@@ -1,6 +1,6 @@
 # Swipium Threat Model
 
-Last updated: 2026-11-30 (Swipium 2.5.0)
+Last updated: 2026-12-23 (Swipium 2.6.0)
 
 This document describes what Swipium protects, where its trust boundaries are, who it defends
 against, and which controls enforce each defense. Every control listed here is implemented in the
@@ -105,7 +105,7 @@ Swipium.
     cloned repo can't reach a Codex-launched server that way.
   - Exact names only: no wildcards or risk thresholds. Unknown names are ignored with a warning.
   - Actions that run repository- or model-chosen code (`build_from_source`, `flow_mutation_run`,
-    `ocr_run`, `start_metro`, `suite_fresh_state_replay`, `wda_build`, `wda_start`)
+    `flow_proof_run`, `ocr_run`, `start_metro`, `suite_fresh_state_replay`, `wda_build`, `wda_start`)
     are honoured only with `SWIPIUM_CONSENT_PREAPPROVE_RUN_CODE=1` as well.
   - `test_this_plan` does not cover a bundled sub-step that runs code (such as a
     `build_from_source` step) unless that action is itself pre-approved; otherwise the user is
@@ -244,7 +244,8 @@ A developer clones an untrusted repository and points Swipium at it.
   code and feature index) do not follow symlinks.
   Reads of the repo-controlled files under `.swipium/` refuse a symlink the same way (since 2.5.0;
   the same check, plus `O_NOFOLLOW` on the file itself), whether the link is the file, `.swipium/`
-  or a folder on the way: a linked `policy.json` is treated as invalid and ignored, so every
+  or a folder on the way (saved fix checks under `.swipium/proofs/` included, since 2.6.0): a
+  linked `policy.json` is treated as invalid and ignored, so every
   failure blocks and no `ciAllowMutations` entry applies (`swipium report` exits 2 on it, reports
   carry the "policy.json was ignored" notice); a linked `config.json`, `fixtures.json`,
   `test-data-policy.json` or `issues/policy.json` reads as absent, so the defaults apply

@@ -169,6 +169,7 @@ export type FailureCode =
   | 'NO_APP_MAP'
   | 'NO_RECORDED_ACTIONS'
   | 'NOT_TESTED'
+  | 'REQUIRED_FLOW_NOT_PASSED'
   | 'BUDGET_EXHAUSTED'
   | 'UNEMITTABLE_STEP'
   | 'INVALID_ARGUMENT'
@@ -398,7 +399,9 @@ export const FAILURES: Record<FailureCode, FailureInfo> = {
     severity: 'high',
     retrySafe: true,
     summary: 'WebDriverAgent is unreachable or did not return UI source',
-    recovery: 'Check qa_wda status/logs, restart WDA, and confirm it is attached to the intended device.',
+    recovery:
+      'Not running: set it up with qa_wda setup (pass sessionId and device), then qa_wda attach. Running but not answering: restart WDA ' +
+      '(qa_wda stop, then setup and attach). Not installed: `npm install -g appium && appium driver install xcuitest`.',
   },
   WDA_BUILD_FAILED: {
     bucket: 'environment',
@@ -741,7 +744,7 @@ export const FAILURES: Record<FailureCode, FailureInfo> = {
     retrySafe: false,
     summary: 'Operation not supported by the current backend',
     recovery:
-      'For structured iOS tap/type/snapshot, attach WebDriverAgent with qa_wda. Without WDA, use qa_visual mode:"assert" and qa_ios lifecycle/deep links.',
+      'For structured iOS tap/type/snapshot, start WebDriverAgent with qa_wda setup, then qa_wda attach. Without WDA, use qa_visual mode:"assert" and qa_ios lifecycle/deep links.',
   },
 
   BUNDLE_LOSS_REFUSED: {
@@ -1294,6 +1297,15 @@ export const FAILURES: Record<FailureCode, FailureInfo> = {
     summary: 'The run never reached or exercised the app, so nothing was tested (not a pass)',
     recovery:
       'Fix what stopped the run (see the report next action: build, Metro, device, setup), then re-run qa_test_this. A report with no evidence never gates as SHIP.',
+  },
+  REQUIRED_FLOW_NOT_PASSED: {
+    bucket: 'app_bug',
+    severity: 'high',
+    retrySafe: true,
+    owner: 'app',
+    summary: 'A required flow (login, first run) ran but did not reach a pass, for example a login button that does nothing',
+    recovery:
+      'Open the evidence and do the same step by hand: if it is stuck there too, fix the app; if it works, check the network, backend and test account of this device. To only warn, put "required_flow_not_passed" in warnOn and keep a non-empty blockOn in .swipium/policy.json.',
   },
   BUDGET_EXHAUSTED: {
     bucket: 'mcp_limitation',

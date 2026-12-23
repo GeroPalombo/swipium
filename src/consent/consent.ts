@@ -140,6 +140,7 @@ export const CONSENT_ACTIONS = [
   'destructive_ui_candidate',
   'erase_device',
   'flow_mutation_run',
+  'flow_proof_run',
   'geo_set',
   'install_app',
   'network_change',
@@ -176,6 +177,7 @@ export const CONSENT_ACTION_TIERS: Readonly<Record<ConsentAction, ConsentActionT
   destructive_ui_candidate: { runsCode: false },
   erase_device: { runsCode: false },
   flow_mutation_run: { runsCode: true }, // seed scripts from repo fixtures, external OCR, openUrl with variables
+  flow_proof_run: { runsCode: true }, // may clear the app's data and run a flow's seed scripts
   geo_set: { runsCode: false },
   install_app: { runsCode: false },
   network_change: { runsCode: false },

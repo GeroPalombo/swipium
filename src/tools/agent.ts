@@ -336,11 +336,8 @@ export function registerAgentTools(server: McpServer, sessions: SessionStore): v
         'Swipium: first call, polling, stop rules, tool groups). With sessionId: compact state (device, app, budget left, counters, ' +
         'findings, last job, workarounds, readiness) and nextBestAction (tool, args, why); goal biases it.',
       inputSchema: {
-        sessionId: z.string().optional().describe('Omit for orientation; pass to get that session state.'),
-        goal: z
-          .enum(TEST_GOALS as [TestGoal, ...TestGoal[]])
-          .optional()
-          .describe('Bias nextBestAction toward this autopilot goal.'),
+        sessionId: z.string().optional(),
+        goal: z.enum(TEST_GOALS as [TestGoal, ...TestGoal[]]).optional(),
       },
     },
     async ({ sessionId, goal }) => {
@@ -442,7 +439,7 @@ export function registerAgentTools(server: McpServer, sessions: SessionStore): v
         'Explain a failureCode in plain language: what it means, who owns the fix (app / environment / Swipium / user), whether ' +
         'it is retry-safe or Swipium can fix it, and the recovery step.',
       inputSchema: {
-        failureCode: z.string().describe('failureCode from a Swipium error.'),
+        failureCode: z.string(),
         context: z.string().optional(),
         sessionId: z.string().optional().describe('The blocked session (qa_status then moves past the blocker).'),
       },
@@ -511,7 +508,7 @@ export function registerAgentTools(server: McpServer, sessions: SessionStore): v
         values: z
           .record(z.string(), z.union([z.string(), z.boolean()]))
           .optional()
-          .describe('Field name > value. Secret fields are redacted on receipt.'),
+          .describe('Field name > value.'),
         secretFields: z.array(z.string()).optional().describe('Secret keys (default: password/otp/token-like names).'),
       },
     },

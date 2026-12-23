@@ -14,6 +14,8 @@ import { qaNeedsInput, NeedsInput, type NeedsInputPayload } from '../lib/needsIn
 import { blockedDeviceResult, getDriver } from '../session/attach.js';
 import { planFirstRun } from '../firstRun/firstRunPlanner.js';
 import { observeScreen, resolveFirstRunPolicy, runFirstRun, type FirstRunMode } from '../firstRun/firstRunRunner.js';
+import { maxWaitMs } from './jobs.js';
+import { seedEnvCredentials } from '../orchestration/testThis/sessionIntent.js';
 import type { SessionStore } from '../session/store.js';
 
 function needsInputPayload(kind: string, reason: string): NeedsInputPayload {
@@ -65,6 +67,10 @@ export function registerFirstRun(server: McpServer, sessions: SessionStore): voi
             ],
           })
         );
+
+      // The test account in the server env, as qa_test_this uses it. A fixture that declares the account wins.
+      const accountFixture = session.fixtures.some((f) => Object.keys(f.fields ?? {}).some((k) => /mail|user|pass/i.test(k)));
+      if (!accountFixture) seedEnvCredentials(sessions, session);
 
       // ---- mode:"plan": read-only (merged twin, 1.5.0). ----
       if (effectiveMode === 'plan') {
@@ -121,6 +127,9 @@ export function registerFirstRun(server: McpServer, sessions: SessionStore): voi
         testDataPolicyPath,
         maxSteps,
         maxDurationMs,
+        // One call stays under the client's tool timeout, as every blocking wait does. An explicit
+        // maxDurationMs is the caller's own choice.
+        ...(maxDurationMs === undefined && until && until !== 'one_step' ? { pauseAfterMs: maxWaitMs() } : {}),
       });
 
       // Fix Group 5: fold first-run classifications into the durable app map (not just a detached
@@ -163,6 +172,7 @@ export function registerFirstRun(server: McpServer, sessions: SessionStore): voi
         evidence: res.evidenceUris,
         pathTaken: res.pathTaken,
         accountOutcome: res.accountOutcome,
+        loginOutcome: res.loginOutcome ?? null,
         nextRecommendedTool: res.nextRecommendedTool ?? null,
         needsInput: res.needsInput ?? null,
       };
@@ -171,6 +181,9 @@ export function registerFirstRun(server: McpServer, sessions: SessionStore): voi
         `🚦 first-run ${res.state}: ${res.steps.length} screen(s); path: ${res.pathTaken}; account: ${res.accountOutcome}\n` +
         `environment: ${res.environment.environment} (prodRisk=${res.environment.productionRisk}); generated account ${res.decision.allowed ? 'allowed' : 'refused'}\n` +
         `reason: ${res.stoppedReason}` +
+        (res.loginOutcome
+          ? `\n${res.loginOutcome.workflow.replace('_', ' ')}: ${res.loginOutcome.outcome}: ${res.loginOutcome.reason}`
+          : '') +
         (res.generatedVariables.length ? `\ngenerated: ${res.generatedVariables.map((g) => `${g.varName}=${g.value}`).join(', ')}` : '') +
         (res.mapArtifactUri ? `\napp-map: ${res.mapArtifactUri}` : '') +
         (res.nextRecommendedTool ? `\nnext: ${res.nextRecommendedTool}` : '');

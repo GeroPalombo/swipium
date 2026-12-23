@@ -698,7 +698,9 @@ export function trendForReports(files: string[]): TrendSummary {
     if (activeMs != null) activeTimes.push(activeMs);
     // Latest attempt per workflow, as the gate counts it; earlier attempts still feed flakiness.
     for (const o of latestAttempts(report.testOutcomes)) {
-      byFlow.set(o.workflow, [...(byFlow.get(o.workflow) ?? []), ...(o.attempts ?? []).map((a) => a.outcome), o.outcome]);
+      if (o.proofId) continue; // a fix check fails on purpose
+      const earlier = (o.attempts ?? []).filter((a) => !a.proofId).map((a) => a.outcome);
+      byFlow.set(o.workflow, [...(byFlow.get(o.workflow) ?? []), ...earlier, o.outcome]);
       const contextKey = `${report.appId ?? 'unknown'}|${report.device ?? 'device'}|${report.automationBackend?.kind ?? 'unknown'}`;
       byContext.set(contextKey, [...(byContext.get(contextKey) ?? []), o.outcome]);
       for (const step of o.steps ?? []) {

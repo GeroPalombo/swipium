@@ -70,11 +70,13 @@ function stripSelector<T extends { selector?: NativeSelector }>(t?: T): Omit<T, 
 }
 
 /** Discriminated native-selector schema (1.5.0: replaces the free-form "strategy=value" string). */
-const nativeSelectorSchema = z.object({
-  using: z
-    .enum(['accessibility id', 'name', 'predicate string', 'class chain'])
-    .describe('"accessibility id" = accessibilityIdentifier/testID; predicate string = NSPredicate; class chain = XCUITest.'),
-  value: z.string(),
+const selectorStrategy = z.enum(['accessibility id', 'name', 'predicate string', 'class chain']);
+const nativeSelectorSchema = z.object({ using: selectorStrategy, value: z.string() });
+/** `target.selector`: the same shape, plus the strategy help (stated once in tools/list, not again under `for`). */
+const targetSelectorSchema = nativeSelectorSchema.extend({
+  using: selectorStrategy.describe(
+    '"accessibility id" = accessibilityIdentifier/testID; predicate string = NSPredicate; class chain = XCUITest.',
+  ),
 });
 
 /** PURE: moved to core/readBack.ts (shared with the flow runner); re-exported here. */
@@ -470,7 +472,7 @@ export function registerAct(server: McpServer, sessions: SessionStore): void {
             ref: z.string().optional(),
             text: z.string().optional(),
             id: z.string().optional(),
-            selector: nativeSelectorSchema.optional(),
+            selector: targetSelectorSchema.optional(),
             index: z.number().optional(),
             x: z.number().optional(),
             y: z.number().optional(),
@@ -503,11 +505,7 @@ export function registerAct(server: McpServer, sessions: SessionStore): void {
           .describe(
             'wait: {settled:true} (default), or until an element (ref/text/id/selector) is visible; gone:true waits until it is not.',
           ),
-        timeoutMs: z
-          .number()
-          .min(0)
-          .optional()
-          .describe('wait: max ms (default 8000, max 50000; larger values are clamped); others: settle-wait cap.'),
+        timeoutMs: z.number().min(0).optional().describe('wait: max ms (default 8000, clamped at 50000); others: settle-wait cap.'),
         observe: z
           .enum(['diff', 'full', 'none'])
           .optional()
@@ -565,7 +563,7 @@ export function registerAct(server: McpServer, sessions: SessionStore): void {
               retrySafe: false,
               failureCode: 'BACKEND_UNSUPPORTED',
               nextSteps: [
-                'Attach WebDriverAgent with qa_wda for structured tap/type/snapshot. Without WDA, locate targets with qa_visual (mode:"find_text" OCR or mode:"find_image" return tappable device coordinates; tap:true taps via idb when installed), navigate via qa_ios deep links, and verify with qa_visual mode:"assert" or mode:"diff".',
+                'Start WebDriverAgent with qa_wda setup, then qa_wda attach, for structured tap/type/snapshot. Without WDA, locate targets with qa_visual (mode:"find_text" OCR or mode:"find_image" return tappable device coordinates; tap:true taps via idb when installed), navigate via qa_ios deep links, and verify with qa_visual mode:"assert" or mode:"diff".',
               ],
             });
           }
@@ -668,7 +666,9 @@ export function registerAct(server: McpServer, sessions: SessionStore): void {
                       nextSteps:
                         failureCode === 'INVALID_SELECTOR'
                           ? ['Fix the native selector value; WDA rejected it.']
-                          : ['Check WebDriverAgent with qa_wda {action:"status"}, then retry the wait.'],
+                          : [
+                              'Check WebDriverAgent with qa_wda status; if it is down, run qa_wda setup and qa_wda attach, then retry the wait.',
+                            ],
                     });
                   }
                   if (exists !== !!want.gone) {

@@ -2,6 +2,90 @@
 
 All notable public changes to Swipium are documented here.
 
+## 2.6.0 - 2026-12-23
+
+Swipium 2.6.0 makes the verdict depend on whether the app lets you in, and adds a way to check a fix. A login button that does nothing, or a spinner that never ends, used to end as SHIP; it is now CAUTION and fails the release gate. `qa_flow_run` can run one flow on the build with the bug and on the changed one, and says whether it failed before and passes now. Reports state what was tested and what was not, `swipium init` ends with what works on your machine and what to do next, and the README starts with the Quickstart. No tools were added or removed (still 55). `qa_flow_run` has four new optional inputs and many tool descriptions are shorter, so the schema hash changed: restart your MCP client.
+
+### Upgrade checklist
+
+Items tagged **You** need an action from you. Items tagged **Automatic** happen on their own and are listed so they don't surprise you.
+
+1. **You (CI with `--fail-on-gate`, JUnit checks or a release gate):** some runs that were green will fail now. When `qa_test_this` or `qa_first_run` submits a login that never leaves the form, or a first run gets stuck, the gate fails with `REQUIRED_FLOW_NOT_PASSED` and JUnit has a `<failure>`. Missing or rejected credentials, a one-time code, a permission prompt or a paywall don't fail it. To go back to a warning, put this in `.swipium/policy.json`:
+
+   ```json
+   { "blockOn": ["native_crash"], "warnOn": ["required_flow_not_passed"] }
+   ```
+
+   `blockOn` can't be empty (an empty list blocks everything) and can't contain `failed_required_flow` (it matches every failure and is checked before `warnOn`). If you already have a `blockOn` list, keep its codes and add only the `warnOn` entry. Which results count: [Required flows](docs/ci-reports.md#required-flows).
+2. **You (every client):** restart the MCP client. The schema hash is now `b46a35423803039a` (it was `efa954ed4ab3450d`); update it if you pass `expectedSchemaHash` to `qa_doctor`.
+3. **You (scripts running `swipium init codex`, `claude-desktop` or `windsurf` with `--apply`):** when the config already has a Swipium entry pinned to another project, `init` still leaves it alone but now exits 1 and prints the line to change (it exited 0). For `claude-desktop` and `windsurf` this applies when you pass `--cwd`.
+4. **You (scripts reading `report.json`):** a first run records one `first_run` result when it ends, not one per screen, so outcome counts drop. Outcomes can carry `required: true`, and for first-run and login results the last attempt counts, even when it is `blocked` after an earlier pass.
+5. **You (scripts parsing `swipium verify` text):** it prints one status per platform, and `verify OK` when at least one platform is ready. Failed checks of the platform you don't use are listed only with `--verbose`. In `--json`, `status` keeps its meaning, `platforms` is new, and each warning about a platform names it.
+6. **Automatic:** Swipium clears each login field, submits the form once, and waits up to 20 s for the app to leave it. A run on an app whose login is stuck takes that much longer.
+7. **Automatic:** a first run takes up to 30 steps (the default was 8) and stops earlier when the screens go round in a circle. An explicit `maxSteps` still wins.
+8. **You (agents and scripts calling `qa_first_run`):** without `maxDurationMs`, a long `until_gate` or `until_home` call now pauses near `SWIPIUM_MAX_WAIT_MS` and returns `state:"ready"` with `nextRecommendedTool:"qa_first_run"`. Call it again with the same arguments. A run left paused fails the gate.
+9. **Automatic:** when Android refuses to clear an app's data (`pm clear` prints `Failed`), the action fails instead of reporting a clean state. This covers `qa_app_control` `clear_data` and `fresh_start`, and state profiles.
+
+### Check a fix
+
+- `qa_flow_run` with `prove:"before"` runs a flow 2 times on the build with the bug and returns a `proofId`. `prove:"after"` with that `proofId` runs the same flow 3 times on the changed build. The result is `fixed` only when the first failed 2 of 2 in the same way, the second passed 3 of 3 with a healthy app, and Swipium could read both versions, they differ, and both ran on the same kind of device.
+- When the flow passes but one of those conditions is missing, the result is `passes_now` with the reason. The other states are `reproduced`, `not_reproduced`, `not_fixed`, `different_failure`, `flaky` and `inconclusive`.
+- The phases name versions, not moments. If the code is already changed, run `after` first, then `before` on an older build. The check is saved in `.swipium/proofs/`, without variable values, so the second run also works after a server restart.
+- The flow has to check its starting screen first and end with something the app must show. A failed `tap` is `inconclusive`, not a bug.
+- `reset:"clear_data"` starts every repetition from clean data (on iOS it reinstalls the app). React Native debug builds need this project's Metro serving and the app connected to it. Expo development builds are refused: log out in the flow's `teardown` there.
+- **Consent:** one `flow_proof_run` approval covers a whole phase, at high risk with `clear_data`. Because a flow can run seed scripts, pre-approving it for headless runs also needs `SWIPIUM_CONSENT_PREAPPROVE_RUN_CODE=1`, and `swipium init claude --trust-local` doesn't include it.
+- `report.html` has a Before / After section with the evidence of both runs, and the result includes Markdown for a pull request. With `issueId`, a `fixed` result marks that issue fixed and verified.
+- **What it doesn't show:** a fix check does not prove the cause. It compares two versions of the app, so a server change or different data can also turn a failure into a pass. Read the flow's final check before you trust the result.
+
+How to write the flow, and every state: [Fix check](docs/flows.md#fix-check).
+
+### Login and first run
+
+- Being able to act on a login or onboarding screen no longer counts as a pass. The run records what came of it, plus a `login` (or `create_account`) result when it submitted credentials. `qa_first_run` returns it as `loginOutcome`.
+- A login is `pass` when the app leaves the form. It is `blocked` and required when the app is still on it 20 s later, returns to it, shows an error, closes, or keeps the button disabled with the form filled in. It is `blocked` but not required when the app rejects the credentials or asks for a code or PIN.
+- When Swipium can't read the screen after it submitted a login, the login is `blocked` and required: an endless spinner can cause exactly that.
+- A login typed by hand with `qa_act` is not judged, and the report says so.
+- Offline, maintenance and "sign in again" screens no longer count as signed in.
+- A stuck login is never recorded as `fail`, because Swipium can't tell a broken button from a backend that is down. The report says what to check by hand.
+- An onboarding control that does nothing, or reaching the step or time cap, is `blocked` and required. A screen that waits for an answer Swipium doesn't have is `blocked`, not required.
+- A run that stops at a sign-up form Swipium may not fill in is CAUTION, not SHIP.
+- `qa_first_run` uses `SWIPIUM_TEST_EMAIL` and `SWIPIUM_TEST_PASSWORD` from the server env in any session. Before, only `qa_test_this` read them, although `qa_first_run` told you to set them. A fixture that declares the account wins.
+- A two-step login (email, then password) counts as one login. A password is typed only into its own field, and no second login is attempted after the first.
+- Signed-in screens such as "Welcome back", "My tasks" or "Inbox / Next meeting" are no longer taken for onboarding, nor "Balance $120.50" for a paywall.
+- `qa_mobile_audit` counts a test account as created only when the app got past the form.
+
+### Reports
+
+- Every report says what the run covered, for example `Tested: launch and login. Not covered: the rest of the app.` A SHIP is a verdict on that list only.
+- Required flows that did not pass are listed with the failures in `report.html`, `report.md`, Markdown, the GitHub summary and JUnit.
+- When a password field is on screen, Swipium saves no pixels. A first-run or login result now carries the redacted UI tree and the reason instead of no evidence.
+
+### Security
+
+- **Passwords in saved UI trees:** a password or other secret with an apostrophe and one of `&`, `<`, `>` or `"` was not redacted in UI trees when the app showed it as text. It is now. Files saved by earlier versions are not rewritten: if you use such a password, delete the old sessions in `~/.swipium/runs`.
+- `cross-spawn` 7.1.2 fixes three command and argument injection advisories on Windows ([GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m), [GHSA-m6qr-m48x-3xhh](https://github.com/advisories/GHSA-m6qr-m48x-3xhh), [GHSA-w3gc-668g-rf8f](https://github.com/advisories/GHSA-w3gc-668g-rf8f)). It comes with the MCP client library that `swipium verify` uses. The update is in the lockfile; an existing install keeps its copy until you reinstall.
+
+### Setup and CLI
+
+- `swipium init <client> --apply` ends with a server check, what works on this machine (Android, iOS, or iOS visual only), the next step for that client, and one prompt to paste. The list of 55 tools is gone from it.
+- `swipium verify` reports Android and iOS separately. An iOS setup without WebDriverAgent reads `visual only`, with the command that installs it.
+- WebDriverAgent hints name the exact install command (`npm install -g appium && appium driver install xcuitest`) and the `qa_wda` `setup` and `attach` calls. The example in the swipium-qa skill now has the arguments it was missing.
+- The swipium-qa skill explains how to check a fix and what an agent may claim from it.
+
+### Docs, packaging and dependencies
+
+- The README is shorter: why, Quickstart and what you'll see come first. The full reference moved to [requirements](docs/requirements.md), [configuration](docs/configuration.md), [CLI](docs/cli.md), [troubleshooting](docs/troubleshooting.md) and [upgrading](docs/upgrading.md).
+- The tool list that clients load into the model's context is about 2 KB smaller, fix check included. No existing input was removed or changed type.
+- `minimatch` 11.0.10 (development only).
+
+### Known issues
+
+- On Android, a healthy app whose first screen never stops animating can be unreadable after the login and fail the gate. `SWIPIUM_ANDROID_DUMPER=agent` reads such screens.
+- An error shown only in an Android toast can't be read, so rejected credentials reported that way look like a stuck login and fail the gate.
+- A fix check needs the UI tree: an iOS Simulator without WebDriverAgent is refused.
+- The iOS Keychain can survive the reinstall that `reset:"clear_data"` does. If the app opens already logged in, the run is `inconclusive`; log out in the flow's `teardown`.
+- The 2.5.0 known issues still apply.
+
 ## 2.5.0 - 2026-11-30
 
 Swipium 2.5.0 is a reliability and hardening release. It updates a dependency with a security advisory, stops reading project files under `.swipium/` through symlinks, asks consent before pushing the opt-in Android dumper to a device, makes `qa_test_this` stop instead of guessing when several devices are online, and fixes the `visual_diff` policy and several report edge cases. It also fixes ten bugs in the core action loop (a failed screen read reported as success, a session-wide no-change budget, flow taps under the soft keyboard, iOS selector checks that passed when WebDriverAgent was down), cuts agent round trips (no re-read of `report.md`, poll hints with `waitMs`, a richer `qa_job_status`), and adds `swipium init claude-desktop`, `swipium init windsurf`, `swipium doctor` and `swipium verify --json`. No tools were added or removed (still 55), and no tool inputs or descriptions changed: the schema hash is unchanged (`efa954ed4ab3450d`), so a client restart is only needed to load the new server.
@@ -619,7 +703,7 @@ Items tagged **You** need an action from you. Items tagged **Automatic** happen 
 
 ### Changed
 
-- **MCP SDK v2.** Swipium moved from `@modelcontextprotocol/sdk` 1.x to `@modelcontextprotocol/server` and `@modelcontextprotocol/client` 2.3.1, and zod is `^4.2.0` (was `^3.25`). A production install goes from 100 packages to 21, and picks up the SDK's UriTemplate ReDoS fix ([GHSA-cqwc-fm46-7fff](https://github.com/advisories/GHSA-cqwc-fm46-7fff), CVE-2026-0621; 2.0.1 allowed SDK versions below the 1.25.2 fix). For 2025-era clients the move itself is invisible: tool results are byte-identical, and so is `tools/list` apart from `qa_act`'s `for.selector`, which is now inlined instead of a `$ref`.
+- **MCP SDK v2.** Swipium moved from `@modelcontextprotocol/sdk` 1.x to `@modelcontextprotocol/server` and `@modelcontextprotocol/client` 2.3.1, and zod is `^4.2.0` (was `^3.25`). A production install goes from 100 packages to 21, and picks up the SDK's UriTemplate ReDoS fix ([GHSA-8r9q-7v3j-jr4g](https://github.com/advisories/GHSA-8r9q-7v3j-jr4g), CVE-2026-0621; 2.0.1 allowed SDK versions below the 1.25.2 fix). For 2025-era clients the move itself is invisible: tool results are byte-identical, and so is `tools/list` apart from `qa_act`'s `for.selector`, which is now inlined instead of a `$ref`.
 - Argument validation, unknown-argument rejection and stale-client mapping no longer patch private SDK internals. Swipium answers `tools/list` and `tools/call` through the public request-handler API and validates each call against one strict schema per tool.
 - Successful results carry the summary headline and next steps in `structuredContent` (`summary`, `next`). Claude Code and Codex show the model `structuredContent` instead of the text block, so hints such as "call qa_report" were invisible before. `next` lists only real tool calls and is left out when the payload already has next-step fields.
 - Consent declines and cancels include `action`, `answeredInMs` and `likelyAutomatic` (answered in under 1.5 s). Only when `likelyAutomatic` is true does the error name `SWIPIUM_CONSENT_PREAPPROVE` and tell the agent not to re-call in a loop; a real human decline is never nudged toward pre-approval. A prompt that failed (timeout, transport error, aborted call) reports `likelyAutomatic: false` and an `elicitationFailure` reason.

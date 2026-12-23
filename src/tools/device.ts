@@ -75,8 +75,8 @@ export function registerDevice(server: McpServer, sessions: SessionStore): void 
         'packages; logs:{…} captures filtered logcat). iOS Simulator: name, runtime, state, screen.',
       inputSchema: {
         sessionId: z.string(),
-        listPackages: z.boolean().optional().describe('Include installed third-party package names.'),
-        packageFilter: z.string().optional().describe('Substring filter for the package list.'),
+        listPackages: z.boolean().optional(),
+        packageFilter: z.string().optional(),
         logs: z
           .object({
             lines: z.number().int().min(1).max(20000).optional(),
@@ -383,8 +383,8 @@ export function registerDevice(server: McpServer, sessions: SessionStore): void 
       description: 'Spoof the GPS location (Android Emulator only; consent-gated, logged as an environment change).',
       inputSchema: {
         sessionId: z.string(),
-        lat: z.number().describe('Latitude in decimal degrees.'),
-        lng: z.number().describe('Longitude in decimal degrees.'),
+        lat: z.number(),
+        lng: z.number(),
         consentId: z.string().optional(),
         approve: z.boolean().optional(),
       },

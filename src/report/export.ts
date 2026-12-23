@@ -10,6 +10,7 @@ import { sliceChars } from '../lib/text.js';
 import { createHash } from 'node:crypto';
 import { stableHash as contentHash } from '../lib/stableHash.js';
 import type { AutomationReadinessStandard, ReadinessLabel } from './readiness.js';
+import { fixCheckMarkdown, fixChecksOf } from '../proof/render.js';
 import type { FlakeClassification } from './flake.js';
 import type { FlowVerdict, PolicyDecision } from './policy.js';
 import { evidenceTaxonomyForNotes, type EvidenceKind, type EvidenceMethod, type EvidenceTaxonomy } from './evidence.js';
@@ -18,6 +19,7 @@ import { scrubVolatile } from '../issues/fingerprint.js';
 import { uniqueKey, type Redactor } from '../lib/redact.js';
 import type { SarifSourceMap } from './sarifSources.js';
 import { pickNotTestedLog } from './logTail.js';
+import type { ReportScope } from './scope.js';
 
 export interface ReportNote {
   workflow: string;
@@ -43,6 +45,8 @@ export interface ReportNote {
   origin?: string;
   /** Flow verdict came from a visual step. */
   visualStep?: boolean;
+  /** The outcome of a fix check (src/proof), which never counts towards flakiness. */
+  proofId?: string;
   /** session.steps numbers [from, to] this outcome covers. */
   stepRange?: [number, number];
   /** Evidence URIs (checkpoint screenshot, failure screenshot/dump, explicit artifactUris) that resolve
@@ -50,7 +54,7 @@ export interface ReportNote {
   evidence?: string[];
   /** The other attempts of the same workflow: earlier ones this one replaced, and later
    *  blocked / skipped / not_applicable ones that could not replace it. */
-  attempts?: Array<{ outcome: ReportNote['outcome']; at?: number; reason?: string }>;
+  attempts?: Array<{ outcome: ReportNote['outcome']; at?: number; reason?: string; proofId?: string }>;
   /** The attempts disagreed (a fail and a pass). */
   flaky?: boolean;
   /** A pass whose step range holds a high crash/ANR/app-error finding or a failed flow/smoke step. */
@@ -61,12 +65,32 @@ export interface ReportNote {
   attemptKey?: string;
   /** Another attempt of the same workflow is the one that counts (report.json keeps every attempt). */
   superseded?: boolean;
+  /** The gate fails on this outcome unless it is a pass (code REQUIRED_FLOW_NOT_PASSED). */
+  required?: boolean;
+  /** Why there is no screenshot (secure field on screen, sensitive session). */
+  checkpointSkipped?: string;
+}
+
+/** Code of a required outcome that ended without a pass and without failing outright. */
+export const REQUIRED_NOT_PASSED = 'REQUIRED_FLOW_NOT_PASSED';
+
+/** A required flow (first run, login) that did not pass: blocked or skipped, not `fail`. */
+export function isRequiredNotPassed(n: { outcome: string; required?: boolean }): boolean {
+  return n.required === true && n.outcome !== 'pass' && n.outcome !== 'fail';
+}
+
+/** Outcomes the release gate fails on. Every export uses this, so they can't disagree. */
+export function isGateFailure(n: { outcome: string; required?: boolean }): boolean {
+  return n.outcome === 'fail' || isRequiredNotPassed(n);
 }
 
 /** Which attempts may replace each other: Swipium runs replace Swipium runs, agent notes replace
- *  agent notes. Explore notes and in-flow note steps (null) never replace and are never replaced. */
-export function attemptKind(n: Pick<ReportNote, 'origin' | 'source' | 'workflow' | 'reason'>): 'swipium' | 'agent' | null {
+ *  agent notes, first runs replace first runs. Explore notes and in-flow note steps (null) never
+ *  replace and are never replaced. */
+export function attemptKind(n: Pick<ReportNote, 'origin' | 'source' | 'workflow' | 'reason'>): 'swipium' | 'agent' | 'first_run' | null {
   switch (n.origin) {
+    case 'first_run':
+      return 'first_run';
     case 'smoke':
     case 'flow':
       return 'swipium';
@@ -101,8 +125,10 @@ function isDefinitive(n: Pick<ReportNote, 'outcome'>): boolean {
 }
 
 /** Per attempt group (same kind + workflow key), which note counts: the latest definitive one, else
- *  the latest one. Returns the notes in order with the counting note annotated (attempts, flaky)
- *  and every other note of a multi-attempt group replaced by null. */
+ *  the latest one. For first-run results simply the latest: a login that got stuck after an earlier
+ *  pass is stuck, and "blocked" is how a first run says so. Returns the notes in order with the
+ *  counting note annotated (attempts, flaky) and every other note of a multi-attempt group replaced
+ *  by null. */
 function resolveAttempts<T extends ReportNote>(notes: readonly T[]): Array<T | null> {
   const groups = new Map<string, number[]>();
   notes.forEach((n, idx) => {
@@ -114,10 +140,12 @@ function resolveAttempts<T extends ReportNote>(notes: readonly T[]): Array<T | n
   const out: Array<T | null> = [...notes];
   for (const idxs of groups.values()) {
     if (idxs.length < 2) continue;
-    const definitive = idxs.filter((i) => isDefinitive(notes[i]));
+    const lastWins = attemptKind(notes[idxs[0]]) === 'first_run';
+    const definitive = lastWins ? [] : idxs.filter((i) => isDefinitive(notes[i]));
     const win = (definitive.length ? definitive : idxs).at(-1)!;
     const others = idxs.filter((i) => i !== win).map((i) => notes[i]);
-    const outcomes = new Set(idxs.map((i) => notes[i].outcome));
+    // A fix check expects a failure and then a pass: neither says the workflow is flaky.
+    const outcomes = new Set(idxs.filter((i) => !notes[i].proofId).map((i) => notes[i].outcome));
     for (const i of idxs) out[i] = null;
     // attempts is rebuilt from the raw notes every time (never appended to), so re-collapsing a saved
     // report that already carries attempts on its counting entry gives the same result.
@@ -128,6 +156,7 @@ function resolveAttempts<T extends ReportNote>(notes: readonly T[]): Array<T | n
         outcome: p.outcome,
         ...(p.at !== undefined ? { at: p.at } : {}),
         ...(p.reason ? { reason: p.reason } : {}),
+        ...(p.proofId ? { proofId: p.proofId } : {}),
       })),
       ...(outcomes.has('pass') && outcomes.has('fail') ? { flaky: true } : {}),
     };
@@ -140,7 +169,8 @@ function resolveAttempts<T extends ReportNote>(notes: readonly T[]): Array<T | n
  * (release gate, risk/fail counts, JUnit, markdown, html, summaries) so they always agree.
  * Only a definitive verdict (pass or fail) replaces an earlier attempt: a later blocked / skipped /
  * not_applicable (a budget skip, a cancelled smoke, an agent's n/a) keeps the latest pass or fail
- * as the counting outcome and is listed in its `attempts`. With no definitive attempt, the latest
+ * as the counting outcome and is listed in its `attempts`. First-run results (origin `first_run`) are
+ * the exception: their last attempt counts whatever it is. With no definitive attempt, the latest
  * one counts. Order is preserved at the position of the counting attempt. `flaky` is set when the
  * attempts include both a pass and a fail. Findings are not notes and are never touched here.
  */
@@ -235,6 +265,8 @@ export interface ReportData {
   notTested?: { reachedApp: boolean; exercised?: boolean; reason: string; failureCode?: string };
   appVerdict?: { status: string; summary: string };
   coverageVerdict?: { status: string; summary: string };
+  /** What this run tested and what it did not, in one line (report/scope.ts). */
+  scope?: ReportScope;
   toolVerdict?: { status: string; summary: string };
   nativeHealth: string;
   appHealth: string;
@@ -303,6 +335,8 @@ export interface ReportData {
   flakeClassification?: FlakeClassification;
   /** Issue-memory markdown block, pre-rendered by the issues report bridge. */
   issuesMarkdown?: string;
+  /** Fix checks (src/proof/render.ts FixCheckView), validated again before rendering. */
+  fixChecks?: unknown;
   issueRecurrences?: string[];
 }
 
@@ -421,7 +455,8 @@ export function toPlaywrightJson(r: ReportData): string {
   // The not-tested marker is a failed case, as in JUnit: a run that tested nothing is red.
   const outcomes = [...latestAttempts(r.testOutcomes), ...notReachedOutcomes(r)];
   const specs = outcomes.map((n) => {
-    const status = n.unverified ? 'skipped' : playwrightStatus(n.outcome); // a claim is not a pass
+    // A claim is not a pass; a required flow that did not pass is a failure.
+    const status = n.unverified ? 'skipped' : isGateFailure(n) ? 'failed' : playwrightStatus(n.outcome);
     const message =
       (n.unverified ? 'unverified manual claim: ' : '') +
       ([n.category, n.reason, n.missingPrecondition, n.recommendedSetup].filter(Boolean).join(': ') || n.outcome);
@@ -719,12 +754,14 @@ export function toMarkdown(r: ReportData): string {
     if (r.coverageVerdict) L.push(`**Coverage status:** ${r.coverageVerdict.status} - ${mdLine(r.coverageVerdict.summary)}`);
     if (r.toolVerdict) L.push(`**Tool status:** ${r.toolVerdict.status} - ${mdLine(r.toolVerdict.summary)}`);
   }
+  if (r.scope) L.push('', mdLine(r.scope.text));
   L.push('');
   L.push(`**Next action:** ${mdLine(r.executiveSummary.nextAction)}`);
   if (r.executiveSummary.reasons.length) {
     L.push('');
     for (const reason of r.executiveSummary.reasons) L.push(`- ${mdLine(reason)}`);
   }
+  for (const v of fixChecksOf(r)) L.push('', fixCheckMarkdown(v, '##'));
   // Issue memory: durable, cross-run issue ledger summary + recurrence warnings.
   if (r.issuesMarkdown) {
     L.push('');
@@ -797,6 +834,7 @@ export function toMarkdown(r: ReportData): string {
     for (const n of outcomes) {
       const step = n.outcome === 'fail' ? failingStep(r, n) : undefined;
       const detail = [
+        isRequiredNotPassed(n) ? REQUIRED_NOT_PASSED : '',
         step ? `failed at step #${step.i} ${step.label}${step.failureCode ? ` (${step.failureCode})` : ''}` : '',
         n.category,
         n.reason,
@@ -932,7 +970,7 @@ function mdLine(s: string): string {
 
 /** A backtick fence longer than any backtick run in `content` (at least three), so no line of the
  *  content can close it. */
-function codeFence(content: string): string {
+export function codeFence(content: string): string {
   const longest = Math.max(0, ...(content.match(/`+/g) ?? []).map((run) => run.length));
   return '`'.repeat(Math.max(3, longest + 1));
 }
@@ -967,8 +1005,8 @@ export function escapeXml(s: string): string {
 export function reportPolicyVerdicts(r: ReportData): FlowVerdict[] {
   const verdicts: FlowVerdict[] = [...latestAttempts(r.testOutcomes), ...notReachedOutcomes(r)].map((n) => ({
     flow: n.workflow,
-    passed: n.outcome !== 'fail',
-    failureCode: n.outcome === 'fail' ? workflowFailureCode(n) : undefined,
+    passed: !isGateFailure(n),
+    failureCode: isGateFailure(n) ? workflowFailureCode(n) : undefined,
     outcome: n.outcome,
     ...(isVisualFailure(n) ? { visual: true } : {}),
   }));
@@ -1063,13 +1101,14 @@ function uniqueCaseNames(): (base: string, hint?: string) => string {
 /** The policy key reportPolicyVerdicts/applyPolicy use for a failing workflow / high finding
  *  (`${flow}: ${code}`), so exporters can tell which failures the release gate did NOT block. */
 function workflowFailureCode(n: ReportNote): string {
+  if (isRequiredNotPassed(n)) return REQUIRED_NOT_PASSED;
   return n.steps?.find((s) => s.failureCode)?.failureCode ?? n.category ?? 'UNKNOWN';
 }
 /** The failure code of a failed outcome as people see it: the failing timeline step's code (flow
  *  notes since 2.4.0 carry no legacy steps), else the note's own code / category. Not used for
  *  policy keys, so policy matching stays as it was. */
 function outcomeFailureCode(r: Pick<ReportData, 'steps'> | undefined, n: ReportNote): string {
-  return (r ? failingStep(r, n)?.failureCode : undefined) ?? workflowFailureCode(n);
+  return (r && n.outcome === 'fail' ? failingStep(r, n)?.failureCode : undefined) ?? workflowFailureCode(n);
 }
 function workflowPolicyKey(n: ReportNote): string {
   return `${n.workflow}: ${workflowFailureCode(n)}`;
@@ -1107,7 +1146,7 @@ export function toJUnit(r: ReportData, policy?: PolicyDecision): string {
   const lenient = nonBlockingFailures(policy);
   const caseVerdict = (n: ReportNote): JUnitVerdict => {
     if (n.outcome === 'pass') return n.unverified ? 'skipped' : 'pass'; // a claim is not a passing test
-    if (n.outcome !== 'fail') return 'skipped';
+    if (!isGateFailure(n)) return 'skipped';
     if (lenient.has(workflowPolicyKey(n))) return 'skipped';
     return n.workflow === NOT_TESTED_WORKFLOW || isToolOrEnvironmentOutcome(n, r) ? 'error' : 'failure';
   };
@@ -1150,12 +1189,11 @@ export function toJUnit(r: ReportData, policy?: PolicyDecision): string {
       const detail = step ? `${human}\nfailing step #${step.i}: ${step.label}` : human;
       body.push(`      <${verdict} message="${escapeXml(human)}" type="${escapeXml(code)}">${escapeXml(detail)}</${verdict}>`);
     } else if (verdict === 'skipped') {
-      const why =
-        n.outcome === 'fail'
-          ? `policy ${lenient.get(workflowPolicyKey(n))} (release gate not blocked): ${code}: ${human}`
-          : n.outcome === 'pass'
-            ? `unverified manual claim (qa_note pass that no Swipium check or device evidence backs): ${human}`
-            : `${n.outcome.replace(/_/g, ' ')}: ${human}`;
+      const why = isGateFailure(n)
+        ? `policy ${lenient.get(workflowPolicyKey(n))} (release gate not blocked): ${code}: ${human}`
+        : n.outcome === 'pass'
+          ? `unverified manual claim (qa_note pass that no Swipium check or device evidence backs): ${human}`
+          : `${n.outcome.replace(/_/g, ' ')}: ${human}`;
       body.push(`      <skipped message="${escapeXml(why)}"></skipped>`);
     }
     junitTestcase(lines, name(n.workflow, step?.screen), suiteName, outcomeDurationMs(r, n) / 1000, body, systemOut);
@@ -1408,6 +1446,7 @@ export function toGithubSummary(r: ReportData, policy?: PolicyDecision): string 
   const outcomes = latestAttempts(r.testOutcomes);
   L.push(`## Swipium QA: ${RISK_BADGE[r.executiveSummary.risk] ?? mdText(r.executiveSummary.risk.toUpperCase())}`);
   L.push('');
+  if (r.scope) L.push(mdText(r.scope.text), '');
   if (policy) L.push(`**Release gate (policy):** ${policy.block ? '❌ BLOCK' : '✅ PASS'}: ${mdText(policy.reason)}`);
   else L.push(`**Verdict:** ${mdText(r.executiveSummary.reasons[0] ?? r.executiveSummary.nextAction)}`);
   L.push('');
@@ -1419,13 +1458,17 @@ export function toGithubSummary(r: ReportData, policy?: PolicyDecision): string 
     L.push(`**Not tested:** ${mdText(nt.reason)} (${mdCode(nt.failureCode ?? 'NOT_TESTED')}). ${where}`);
     L.push('');
   }
-  const failures = outcomes.filter((n) => n.outcome === 'fail');
+  const failures = outcomes.filter(isGateFailure);
   if (failures.length) {
     L.push('### Failures', '');
     for (const n of failures.slice(0, SUMMARY_MAX_FAILURES)) {
-      const step = failingStep(r, n);
+      const step = n.outcome === 'fail' ? failingStep(r, n) : undefined;
       const code = step?.failureCode ?? workflowFailureCode(n);
-      const where = step ? `step #${step.i} ${summaryCell(step.label)}` : 'no failing step recorded';
+      const where = isRequiredNotPassed(n)
+        ? `${n.outcome}, and required`
+        : step
+          ? `step #${step.i} ${summaryCell(step.label)}`
+          : 'no failing step recorded';
       const why = [n.reason, n.missingPrecondition].filter(Boolean).join(': ');
       L.push(
         `- **${summaryCell(n.workflow)}**: ${where} (${mdCode(code)})${why ? `: ${summaryCell(why)}` : ''}${n.flaky ? ' (flaky)' : ''}`,

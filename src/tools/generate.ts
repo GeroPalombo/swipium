@@ -71,7 +71,7 @@ export function registerGenerate(server: McpServer, sessions: SessionStore): voi
       description:
         'Generate reusable test assets from the actions recorded in this session. target: flow (Flow V2 YAML), pom (page objects), ' +
         'suite (POM suite under .swipium/, compiled to flows, replay-gated), testcases (TC catalog), appium (WebdriverIO or Python ' +
-        'project; can bootstrap from projectRoot). mode:"plan" previews. Durable repo suite: qa_suite_generate.',
+        'project). Durable repo suite: qa_suite_generate.',
       inputSchema: {
         target: z.enum(['flow', 'pom', 'suite', 'testcases', 'appium']),
         mode: z.enum(['plan', 'generate']).optional().describe('generate (default) or plan (read-only preview).'),
@@ -84,7 +84,7 @@ export function registerGenerate(server: McpServer, sessions: SessionStore): voi
           .enum(['none', 'dry_run', 'same_session', 'fresh_state'])
           .optional()
           .describe('suite: replay gate (default dry_run; fresh_state needs stateProfile).'),
-        stateProfile: z.string().optional().describe('suite: for replay:"fresh_state".'),
+        stateProfile: z.string().optional(),
         format: z.enum(['yaml', 'markdown', 'both']).optional().describe('testcases (default both)'),
         projectRoot: z.string().optional().describe('appium: plan/bootstrap without a session.'),
         bootstrap: z

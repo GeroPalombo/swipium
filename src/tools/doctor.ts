@@ -9,7 +9,7 @@ import { getSchemaHash } from '../lib/schemaHash.js';
 import { run } from '../lib/spawn.js';
 import { which, firstLine, adbDevices, listAvds, deviceFreeDataBytes, fmtBytes, androidSdkCandidates } from '../lib/android.js';
 import { simctlAvailable, listSimulators } from '../lib/simctl.js';
-import { checkWda, discoverAppiumWdaProjects, discoverWdaProjectsWithAppium, xcodeAvailable } from '../lib/wda.js';
+import { checkWda, discoverAppiumWdaProjects, discoverWdaProjectsWithAppium, wdaInstallCommand, xcodeAvailable } from '../lib/wda.js';
 import { loadWdaConfig } from '../lib/wdaConfig.js';
 import { findOwnSimulatorWda } from '../lib/wdaDevice.js';
 import { resolveProjectRoot } from '../context/projectRoot.js';
@@ -128,9 +128,9 @@ export function registerDoctor(server: McpServer): void {
       inputSchema: {
         platform: z.enum(['android', 'ios', 'both']).optional().describe('Default both on macOS (ready if either is), else android.'),
         client: z.enum(['claude', 'gemini', 'codex', 'cursor', 'vscode']).optional().describe('Tailor setup hints to this MCP client.'),
-        expectedToolCount: z.number().optional().describe('Tool count you expect; a mismatch means a stale client.'),
-        expectedVersion: z.string().optional().describe('Version you expect; a mismatch means a stale client.'),
-        expectedSchemaHash: z.string().optional().describe('Surface hash you expect; a mismatch means a stale client.'),
+        expectedToolCount: z.number().optional().describe('expected*: a mismatch means a stale client.'),
+        expectedVersion: z.string().optional(),
+        expectedSchemaHash: z.string().optional(),
       },
     },
     async ({ platform, client, expectedToolCount, expectedVersion, expectedSchemaHash }) => {
@@ -341,8 +341,12 @@ export function registerDoctor(server: McpServer): void {
           fix:
             wda.reachable && wda.ready
               ? undefined
-              : 'For structured iOS flows, run qa_wda { action:"setup" } (build if needed + start), then qa_wda attach; or attach an external WDA URL.',
+              : 'For structured iOS flows, run qa_wda { sessionId, action:"setup", device:"<simulator UDID>" } (builds if needed and starts it), then qa_wda attach; or attach an external WDA URL.',
         });
+        // What `qa_wda setup` builds and starts without a wdaProjectPath: only a user-installed Appium
+        // WebDriverAgent. A project-local candidate has to be passed explicitly.
+        const setupProject = discoverAppiumWdaProjects()[0] ?? null;
+        const installCommand = setupProject ? undefined : wdaInstallCommand(await which('appium'));
         iosChecks.push({
           name: 'wda-project-cache',
           ok: discovery.candidates.length > 0 || wdaProduct.built,
@@ -355,7 +359,7 @@ export function registerDoctor(server: McpServer): void {
           fix:
             discovery.candidates.length > 0 || wdaProduct.built
               ? undefined
-              : 'Install appium-webdriveragent or configure ios.wda.derivedDataPath / wdaProjectPath.',
+              : `Install WebDriverAgent: ${installCommand ?? wdaInstallCommand()} (or pass qa_wda a wdaProjectPath).`,
         });
         for (const c of iosChecks) c.platform = 'ios';
         checks.push(...iosChecks);
@@ -367,6 +371,8 @@ export function registerDoctor(server: McpServer): void {
           status: wda,
           projectDiscovery: discovery,
           buildProduct: wdaProduct,
+          setupProject,
+          ...(installCommand ? { installCommand } : {}),
         };
       }
 

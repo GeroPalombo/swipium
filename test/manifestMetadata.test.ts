@@ -34,12 +34,12 @@ describe('manifest metadata alignment', () => {
     expect(marketEntry.category).toBeTruthy();
   });
 
-  it('every server.json environment variable is optional and documented in the README', () => {
-    const readme = readFileSync(join(root, 'README.md'), 'utf8');
+  it('every server.json environment variable is optional and documented in docs/configuration.md', () => {
+    const doc = readFileSync(join(root, 'docs', 'configuration.md'), 'utf8');
     for (const v of server.packages[0].environmentVariables) {
       expect(v.isRequired, v.name).toBe(false);
-      const documented = readme.includes(`\`${v.name}\``) || (v.name.startsWith('SWIPIUM_TEST_') && readme.includes('`SWIPIUM_TEST_*`'));
-      expect(documented, `${v.name} is not in README.md`).toBe(true);
+      const documented = doc.includes(`\`${v.name}\``) || (v.name.startsWith('SWIPIUM_TEST_') && doc.includes('`SWIPIUM_TEST_*`'));
+      expect(documented, `${v.name} is not in docs/configuration.md`).toBe(true);
     }
   });
 });

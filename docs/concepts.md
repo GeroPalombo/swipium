@@ -1,6 +1,6 @@
 # Concepts
 
-The ideas that cut across Swipium's tools: sessions and jobs, how the project root is found, consent, secret handling, how Swipium reads the screen (refs and settling), iOS modes, device policy, and what a report contains and how its evidence is collected. Per-tool parameters and failure codes are in the [Tool Reference](tools.md); flow files are in [Flows](flows.md); environment variables are in the [README](../README.md#configuration--environment-variables).
+The ideas that cut across Swipium's tools: sessions and jobs, how the project root is found, consent, secret handling, how Swipium reads the screen (refs and settling), iOS modes, device policy, and what a report contains and how its evidence is collected. Per-tool parameters and failure codes are in the [Tool Reference](tools.md); flow files are in [Flows](flows.md); environment variables are in [Configuration](configuration.md).
 
 **Contents**: [Sessions and jobs](#sessions-and-jobs) · [Project root](#project-root) · [Consent](#consent) · [Secrets and redaction](#secrets-and-redaction) · [Screens, refs, and settling](#screens-refs-and-settling) · [iOS modes](#ios-modes) · [Devices](#devices) · [What's in a report](#whats-in-a-report) · [How evidence works](#how-evidence-works) · [Glossary](#glossary)
 
@@ -20,7 +20,7 @@ A session holds one run's device, app, budget, recorded actions, findings, notes
 
 ### Jobs
 
-Long operations run as background jobs and return a `jobId` at once: `qa_test_this` and `qa_test_feature` in `execute` (their default) or `interactive` mode, `qa_explore`, `qa_build` in `run` mode, `qa_bundletool`, `qa_wda build` and `setup`, the boot and install steps of `qa_prepare_target`, and the rest of a `qa_prepare_ios_target` whose simulator is still booting after 30 s. Every call that waits (a long-poll, `qa_wait`, `waitForCompletion`) returns within about 50 s by default, so it fits common client tool timeouts. For clients with longer timeouts, `SWIPIUM_MAX_WAIT_MS` raises the `qa_job_status`, `qa_test_this`, and `qa_wait` cap ([details](mcp-server.md#every-call-returns-within-about-50-s)).
+Long operations run as background jobs and return a `jobId` at once: `qa_test_this` and `qa_test_feature` in `execute` (their default) or `interactive` mode, `qa_explore`, `qa_flow_run` with `prove`, `qa_build` in `run` mode, `qa_bundletool`, `qa_wda build` and `setup`, the boot and install steps of `qa_prepare_target`, and the rest of a `qa_prepare_ios_target` whose simulator is still booting after 30 s. Every call that waits (a long-poll, `qa_wait`, `waitForCompletion`) returns within about 50 s by default, so it fits common client tool timeouts. For clients with longer timeouts, `SWIPIUM_MAX_WAIT_MS` raises the `qa_job_status`, `qa_test_this`, and `qa_wait` cap ([details](mcp-server.md#every-call-returns-within-about-50-s)).
 
 The usual loop:
 
@@ -95,8 +95,8 @@ Headless clients (`codex exec`, `claude -p`) advertise elicitation but decline o
 
 - **Where it's read**: only from the server process environment. That is whatever the MCP client passes to the server (its config `env`) plus anything inherited from the shell that launched the client. For Codex, set it literally in the `env` table of `[mcp_servers.swipium]`; it is never forwarded by default ([setup](mcp-server.md#headless-runs)). It is never read from `.swipium/` or any repository file, so neither the model nor a cloned project can grant it.
 - **Exact names only**: no wildcards or risk thresholds. Unknown names are ignored with one warning on stderr at startup, with a suggestion for near misses (`INSTALL-APP`: did you mean `install_app`?).
-- **Action names**: `android_dumper_push`, `app_clear_data`, `app_fresh_start`, `automation_project_write`, `build_from_source`, `destructive_ui_candidate`, `erase_device`, `flow_mutation_run`, `geo_set`, `install_app`, `network_change`, `ocr_run`, `prepare_plan` (boots and installs planned by `qa_prepare_target`), `privacy_reset`, `screen_record`, `start_metro`, `suite_fresh_state_replay`, `test_this_plan`, `wda_build`, `wda_start`.
-- **Actions that run code** need `SWIPIUM_CONSENT_PREAPPROVE_RUN_CODE=1` as well, or they are ignored with a startup warning: `build_from_source` (repository build scripts), `flow_mutation_run` (fixture seed scripts, external OCR providers, `openUrl` with variables), `ocr_run` (the configured OCR and mask commands), `start_metro` (`npx expo start` / `npx react-native start`, which load the project's Metro and Babel config), `suite_fresh_state_replay` (state-profile seed scripts), `wda_build` and `wda_start` (`xcodebuild` on a model-chosen `wdaProjectPath`). These run repository- or model-chosen code with your privileges; under `codex exec` they run outside the client's sandbox. Set the opt-in only for repositories you trust.
+- **Action names**: `android_dumper_push`, `app_clear_data`, `app_fresh_start`, `automation_project_write`, `build_from_source`, `destructive_ui_candidate`, `erase_device`, `flow_mutation_run`, `flow_proof_run`, `geo_set`, `install_app`, `network_change`, `ocr_run`, `prepare_plan` (boots and installs planned by `qa_prepare_target`), `privacy_reset`, `screen_record`, `start_metro`, `suite_fresh_state_replay`, `test_this_plan`, `wda_build`, `wda_start`.
+- **Actions that run code** need `SWIPIUM_CONSENT_PREAPPROVE_RUN_CODE=1` as well, or they are ignored with a startup warning: `build_from_source` (repository build scripts), `flow_mutation_run` (fixture seed scripts, external OCR providers, `openUrl` with variables), `flow_proof_run` (a fix check, which can run the same seed scripts), `ocr_run` (the configured OCR and mask commands), `start_metro` (`npx expo start` / `npx react-native start`, which load the project's Metro and Babel config), `suite_fresh_state_replay` (state-profile seed scripts), `wda_build` and `wda_start` (`xcodebuild` on a model-chosen `wdaProjectPath`). These run repository- or model-chosen code with your privileges; under `codex exec` they run outside the client's sandbox. Set the opt-in only for repositories you trust.
 - **`test_this_plan`** bundles sub-steps. Pre-approving it doesn't cover a sub-step that runs code: a plan that includes a `build_from_source` step is approved without a prompt only if `build_from_source` is also listed and `SWIPIUM_CONSENT_PREAPPROVE_RUN_CODE=1` is set. Otherwise the plan is prompted for as usual.
 - **`wda_non_loopback`** can never be pre-approved by name. List the exact URL in `SWIPIUM_ALLOW_REMOTE_WDA` instead ([Remote WDA rule](#ios-modes)).
 - **`swipium init claude --trust-local`** writes this variable into a machine-local Claude Code registration (`--scope local` or `user`; it refuses `--scope project`, the team-shared `.mcp.json`). It lists every action that runs no repository- or model-chosen code and can be pre-approved by name, except `destructive_ui_candidate`, so boots, installs, data wipes, network and location changes, screen recordings, and the Android dumper's jar push stop prompting, while builds, Metro, WebDriverAgent, seed scripts, OCR commands, and destructive UI taps (which act on the app's backend) still ask. `init` prints the exact list.
@@ -143,6 +143,7 @@ Do not retry any of them without asking the user. Every consent refusal carries 
 | `screen_record` | Medium | `qa_screen_record start` |
 | `ocr_run` | Medium | `qa_visual find_text` |
 | `flow_mutation_run` | High with a script seed; medium with another seed, a network toggle, a variable `openUrl`, or an OCR provider; low when `restartApp` is the only mutating step | `qa_flow_run`, and `qa_generate target:"suite" replay:"same_session"` when a replayed flow has seed, network, or variable `openUrl` steps |
+| `flow_proof_run` | High with `reset:"clear_data"`; otherwise the flow's own risk, low at least | `qa_flow_run` with `prove`, once per phase. It can run seed commands, so pre-approving it needs `SWIPIUM_CONSENT_PREAPPROVE_RUN_CODE=1` |
 | `destructive_ui_candidate` | High | `qa_explore safeMode:"approved_destructive_candidate"` |
 | `suite_fresh_state_replay` | Highest of its prepare and teardown steps | `qa_generate target:"suite" replay:"fresh_state"` |
 | `automation_project_write` | Medium | `qa_generate target:"appium" integrateIntoProject:true` |
@@ -206,7 +207,7 @@ Swipium drives iOS Simulators in one of two modes.
 | **Structured (WDA)** | WebDriverAgent is reachable and attached. | `qa_snapshot`, `qa_act` by `@eN` ref, text, id, or native selector (`accessibility id`, `name`, `predicate string`, `class chain`), structured flows. |
 | **Visual-only** | No reachable WDA. | `qa_screenshot`, `qa_visual` (assert, baseline, diff, OCR, image find), coordinate taps through `idb` when it is installed, flows in `mode: visual` or `auto`. `qa_snapshot`, `qa_act`, and structured flows return `BACKEND_UNSUPPORTED`. |
 
-`qa_test_this` and `qa_prepare_ios_target` (`attachWda:"auto"`) fall back to visual-only automatically, with a recorded workaround, unless WDA was explicitly required. `qa_orientation`, `qa_geolocation`, and `qa_network` are not available on iOS in either mode.
+`qa_test_this` and `qa_prepare_ios_target` (`attachWda:"auto"`) fall back to visual-only automatically, with a recorded workaround, unless WDA was explicitly required. Swipium doesn't install WDA: see [WebDriverAgent](requirements.md#webdriveragent-ios) for the one-time install and the `qa_wda` calls that start it. `qa_orientation`, `qa_geolocation`, and `qa_network` are not available on iOS in either mode.
 
 - **Artifacts**: only simulator `.app` bundles install. A `.ipa` targets a real device and is refused with `IPA_NEEDS_REAL_DEVICE`.
 - **System alerts**: WDA's page source describes the app, so a SpringBoard permission alert used to be invisible. Swipium's default WDA settings include `respectSystemAlerts:true`, so the alert and its buttons appear in the snapshot (overlay `permission_dialog`) and the app controls under it are not offered as tappable. Set it to `false` in `ios.wda.settings` to turn this off; older WDA builds ignore it.
@@ -263,19 +264,28 @@ Every `qa_report` call, and the end of every `qa_test_this` run, writes three fi
 | File | For | What it holds |
 | --- | --- | --- |
 | `report.html` | A person | One self-contained page: the verdict, what failed and why, with screenshots. One stable path per session, overwritten on every report. Its path comes back as `reportHtmlPath`. |
-| `report-<timestamp>-summary.md` (`report.md`) | The agent | At most 2 KB, failure first: verdict, health, the not-tested reason, up to 8 failures with their failing step and screenshot URI, up to 5 findings, the pass count, and where the other two files are. |
+| `report-<timestamp>-summary.md` (`report.md`) | The agent | At most 2 KB, failure first: verdict, health, what was tested, the not-tested reason, up to 8 failures with their failing step and screenshot URI, up to 5 findings, the pass count, and where the other two files are. |
 | `report-<timestamp>.json` | CI and scripts | Everything: verdicts, outcomes, findings, the step timeline, environment changes, the mutation ledger, readiness, timing, and the artifact list. `swipium report` renders every CI format from it. |
+
+**What was tested** is one line at the top of every report: `Tested: launch and login. Not covered:
+the rest of the app.` It lists only checks Swipium ran (launch, first run or login, flows, explored
+screens), then what it tried without a pass, then a login typed with `qa_act`, which Swipium doesn't
+judge, then workflows only an agent note speaks for. A SHIP is a verdict on that list, not on the whole
+app: a `smoke` run never opens the second screen, so it can't see a crash there. In `report.json` it is
+`scope: {tested, notPassed, notJudged, agentNotes, text}`.
 
 **`report.html`** is laid out failure first:
 
-1. a banner with the release-gate verdict and a one-line reason (plus `partial: job <id> running` when
-   another job of the session hadn't finished, and a notice when `.swipium/policy.json` was ignored);
-2. failures and findings, each with its screenshot, failing step, failure code, and a log tail when
+1. a banner with the release-gate verdict, a one-line reason and what was tested (plus
+   `partial: job <id> running` when another job of the session hadn't finished, and a notice when
+   `.swipium/policy.json` was ignored);
+2. a Before / After block for each [fix check](flows.md#fix-check) of the session;
+3. failures and findings, each with its screenshot, failing step, failure code, and a log tail when
    there is one;
-3. the outcomes table: workflow, result with its flags, and an evidence thumbnail;
-4. the [step timeline](#steps), collapsed when the run passed and open when it failed;
-5. environment changes, device and app, and timing;
-6. the artifacts, with paths relative to the session folder.
+4. the outcomes table: workflow, result with its flags, and an evidence thumbnail;
+5. the [step timeline](#steps), collapsed when the run passed and open when it failed;
+6. environment changes, device and app, and timing;
+7. the artifacts, with paths relative to the session folder.
 
 A run that tested nothing gets a short page instead (only when it really counts as not tested, by the
 same rule as the [release gate](ci-reports.md#release-gate-policy)): the blocker and its fix, the last
@@ -290,11 +300,11 @@ it works offline and makes no network request. Its only link goes to the Swipium
 from the run (workflow names, finding details, screen text) is HTML-escaped, and the page is rendered
 from the already-redacted report. Log tails are redacted with the session's secrets and scrubbed of
 credential shapes (Bearer tokens, JWTs, API keys, passwords); when the CLI renders the page, only the
-credential shapes are scrubbed, since the session's secrets are never written to disk. Screenshots are embedded as 480 px wide thumbnails, up to 8 MB in
-total; past that, or for a PNG it can't decode, an image is listed as a file path instead. The text is
-redacted, but **screenshots are pixels and are never redacted**, so don't share the page of an app
-that shows real secrets on screen (the [secure-field guard](#the-secure-field-guard) keeps password
-and OTP screens out).
+credential shapes are scrubbed, since the session's secrets are never written to disk. Screenshots are
+embedded as 480 px wide thumbnails, up to 8 MB in total; past that, or for a PNG it can't decode, an
+image is listed as a file path instead. The text is redacted, but **screenshots are pixels and are never
+redacted**, so don't share the page of an app that shows real secrets on screen (the [secure-field
+guard](#the-secure-field-guard) keeps password and OTP screens out).
 
 **Paths are relative.** The artifacts list in `report.html` and `artifacts[].path` in `report.json`
 are relative to the session folder (`screenshots/step-12-fail-….png`), never absolute, so a report
@@ -318,6 +328,7 @@ screen. The writers are:
 - `qa_act`: one step per call, including calls that return an error;
 - flows (`qa_flow_run`, suite replay, saved flows in `qa_smoke`): one step per flow step;
 - `qa_smoke`: one step for the launch and health check;
+- first runs (`qa_first_run`, `qa_test_this`): one step per tap or filled field;
 - `qa_explore`: one summary step, linked to the screen graph;
 - `qa_note`: one `note` step per recorded outcome.
 
@@ -357,11 +368,15 @@ Three flags qualify a result. They change how it is shown, not the release gate:
 
 | Flag | Meaning |
 | --- | --- |
-| `unverified` | An agent's pass claim that no Swipium check or device evidence backs. It shows as `pass (unverified)` and is a skipped JUnit case. |
+| `unverified` | An agent's pass claim in a run where no Swipium check exercised the app. It shows as `pass (unverified)` and is a skipped JUnit case. |
 | `contradicted` | A pass whose step range holds a high crash, ANR or app-error finding, or a failed flow or smoke step. A failed `qa_act` step doesn't count: agents often miss an element and retry. |
 | `flaky` | The workflow's attempts include both a pass and a fail (`attempts[]` lists them). A fail followed by a blocked attempt is not flaky. |
 
-Evidence is labelled by who judged it: Swipium's smoke, flow and explore results are
+One more field does change the gate: `required: true` marks a flow that has to pass (a submitted
+login, a first run that got stuck). Without a pass it fails the gate with `REQUIRED_FLOW_NOT_PASSED`,
+even as `blocked`. See [Required flows](ci-reports.md#required-flows).
+
+Evidence is labelled by who judged it: Swipium's smoke, flow, first-run and explore results are
 `structured_locator` (`visual_match` for a flow decided by a visual step), and `manual_review` is for
 agent notes that name no method.
 
@@ -372,9 +387,10 @@ attempt. The name is compared trimmed and case-folded. A later attempt replaces 
 from the same kind of source: a Swipium run (flow, smoke) replaces a Swipium run, an agent note
 replaces an agent note. Only a pass or fail replaces anything: a later `blocked`, `skipped` or
 `not_applicable` attempt keeps the last pass or fail as the outcome that counts. So an agent's pass
-note never clears a Swipium failure, and a budget skip never hides an earlier failure. Findings are never
-replaced: a crash recorded on the first attempt still blocks after a passing retry. Details and
-examples: [Release-gate policy](ci-reports.md#release-gate-policy).
+note never clears a Swipium failure, and a budget skip never hides an earlier failure. First-run and
+login results are the exception: they replace only each other, and their last attempt counts even when
+it is `blocked`. Findings are never replaced: a crash recorded on the first attempt still blocks after a
+passing retry. Details and examples: [Release-gate policy](ci-reports.md#release-gate-policy).
 
 `report.json` still keeps every attempt in `testOutcomes[]`: the one that counts carries `attempts`
 and `flaky`, and the others carry `superseded: true`, so a script counting outcomes should skip

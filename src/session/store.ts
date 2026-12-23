@@ -149,21 +149,26 @@ export interface TestNote {
   origin?: NoteOrigin;
   /** A flow note whose verdict came from a visual step (assertImage / assertOcrText / assertDiff). */
   visualStep?: boolean;
+  /** The final state of a fix check (.swipium/proofs/<id>.json). One note per check: it is replaced
+   *  when the other phase runs, never folded into the issue ledger or the suite. */
+  proofId?: string;
   /** Steps this outcome covers: session.steps indexes [from, to] (inclusive), when known. */
   stepRange?: [number, number];
   /** The checkpoint screenshot Swipium captured for this note (artifact kind 'checkpoint'). */
   checkpointUri?: string;
   /** Why no checkpoint was captured (sensitive, secure field, no device, timeout, transport failure). */
   checkpointSkipped?: string;
+  /** The release gate fails on this outcome unless it is a pass (REQUIRED_FLOW_NOT_PASSED). */
+  required?: boolean;
 }
 
 /** 'flow_note' = a `note:` step inside a flow (a checkpoint the flow author wrote, not the flow verdict). */
-export type NoteOrigin = 'smoke' | 'flow' | 'flow_note' | 'explore' | 'agent';
+export type NoteOrigin = 'smoke' | 'flow' | 'flow_note' | 'explore' | 'first_run' | 'agent';
 
 // Step timeline (2.4.0): one ordered record per thing that happened on the device, so a report can
 // show what was done, in order, with the evidence of each step. Separate from recordedActions (the
 // replay IR for flows/POM): steps also hold failures, flow steps, smoke and notes.
-export type StepSource = 'act' | 'flow' | 'smoke' | 'explore' | 'note';
+export type StepSource = 'act' | 'flow' | 'smoke' | 'explore' | 'first_run' | 'note';
 export type StepResult = 'ok' | 'failed' | 'no_change';
 export interface StepRecord {
   /** Monotonic step number for the session (stable across the cap; never reused). */

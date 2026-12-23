@@ -97,9 +97,8 @@ Prerequisites:
   launches the app. In CI, build a variant with the JS bundle embedded (for example a release build
   signed with a debug key), and add `allowLaunchWithoutMetro: true` to the `qa_prepare_target` call
   in the prompt.
-- For login flows, provide test accounts through `.swipium/fixtures.json` or the
-  `SWIPIUM_TEST_EMAIL` / `SWIPIUM_TEST_PASSWORD` secrets passed into the server's `env`. Without
-  them, the agent tests what it can reach before login.
+- The recipe checks that the app launches; it doesn't log in. To cover the login, see "Testing the
+  login" in the notes below.
 
 `.github/workflows/swipium-qa.yml`:
 
@@ -132,7 +131,7 @@ jobs:
       # One pinned install serves the MCP server and every report step below. Bump the version
       # on purpose (read the CHANGELOG upgrade notes first) instead of taking whatever is latest.
       - name: Install Swipium
-        run: npm install -g swipium@2.5.0
+        run: npm install -g swipium@2.6.0
 
       - name: Build debug APK
         run: ./gradlew assembleDebug
@@ -260,6 +259,12 @@ Notes on the agent step:
 - **Refused consents keep the session.** A `CONSENT_*` refusal carries the `sessionId` of the call
   (including the session `qa_test_this` created before it asked), so the agent can still record it
   with `qa_note` and save the report with `qa_report`.
+- **Testing the login.** `qa_smoke` doesn't log in. After it, add
+  `qa_first_run { sessionId, mode: "continue", until: "until_home" }`, repeated while it returns
+  `state: "ready"`. A login that gets stuck then fails the gate ([Required flows](#required-flows)).
+  In a session from `qa_start_session`, the account comes from a fixture in `.swipium/fixtures.json`
+  whose fields name the variables (`"var": "SWIPIUM_TEST_EMAIL"`,
+  [example](tools.md#qa_start_session)); pass the values as secrets in the server's `env`.
 - **Testing more.** `qa_explore { sessionId }` can follow the smoke. By default it skips
   destructive-looking actions without asking. It asks for consent only when a call names one
   explicit `destructiveCandidate` to run, which the settings above would refuse.
@@ -281,10 +286,9 @@ Notes on the report steps:
 
 ### Raw evidence (optional, debug only)
 
-> [!WARNING]
-> `~/.swipium/runs` holds **raw** evidence: full-size screenshots and recordings (pixels are never
-> redacted), UI dumps and logs. Anyone who can download the artifact sees them. Don't add this step
-> for apps that show real secrets on screen, and keep the retention short.
+**Warning:** `~/.swipium/runs` holds raw evidence: full-size screenshots and recordings (pixels are
+never redacted), UI dumps and logs. Anyone who can download the artifact sees them. Don't add this step
+for apps that show real secrets on screen, and keep the retention short.
 
 ```yaml
       - name: Raw Swipium evidence (debug)
@@ -357,19 +361,19 @@ Keep the list as short as the prompt needs:
 ## What each file contains
 
 **HTML** (`report.html`) is the file for people. It is the same page `qa_report` writes to
-`<session>/report/report.html`, failure first: the gate verdict and reason, then each failure and
-finding with its screenshot, failing step, failure code and log tail, the outcomes table with an
-evidence thumbnail per outcome, the step timeline (collapsed on a pass), environment changes, device,
-app and timing, and the artifacts with paths relative to the session folder. A run that tested
-nothing (by the same rule as the [release gate](#release-gate-policy)) shows the blocker, its fix and
-the last 40 lines of the relevant log, then its failures and findings and the timeline. The banner
-says so when `.swipium/policy.json` was ignored. Log tails are redacted with the session's secrets
-and scrubbed of credential shapes (Bearer tokens, JWTs, API keys, passwords); `swipium report` has no
-session secrets (they are never on disk), so it scrubs only the credential shapes. It
-has no JavaScript and a strict Content-Security-Policy, loads nothing from the network, and links
-only to the Swipium docs. Screenshots are 480 px wide thumbnails, 8 MB in total; past that, or for a
-PNG it can't decode, an image is listed as a file path instead. See
-[What's in a report](concepts.md#whats-in-a-report).
+`<session>/report/report.html`, failure first: the gate verdict, its reason and what was tested, then
+any fix check, then each failure and finding with its screenshot, failing step, failure code and log
+tail, the outcomes table with an evidence thumbnail per outcome, the step timeline (collapsed on a
+pass), environment changes, device, app and timing, and the artifacts with paths relative to the session
+folder. A run that tested nothing (by the same rule as the [release gate](#release-gate-policy)) shows
+the blocker, its fix and the last 40 lines of the relevant log, then its failures and findings and the
+timeline. The banner says so when `.swipium/policy.json` was ignored. Log tails are redacted with the
+session's secrets and scrubbed of credential shapes (Bearer tokens, JWTs, API keys, passwords); `swipium
+report` has no session secrets (they are never on disk), so it scrubs only the credential shapes. It has
+no JavaScript and a strict Content-Security-Policy, loads nothing from the network, and links only to
+the Swipium docs. Screenshots are 480 px wide thumbnails, 8 MB in total; past that, or for a PNG it
+can't decode, an image is listed as a file path instead. See [What's in a
+report](concepts.md#whats-in-a-report).
 
 **JUnit** always has two suites. The first holds one testcase per workflow, the second one per
 high-severity finding (empty, with `tests="0"`, when there are none). Since 2.4.0:
@@ -387,9 +391,12 @@ high-severity finding (empty, with `tests="0"`, when there are none). Since 2.4.
   `BUILD_FAILED`, ...). So is the synthetic `swipium: not tested` case a run that never reached the
   app, or reached it but exercised nothing, adds to the workflows suite (see
   [Release-gate policy](#release-gate-policy)). Test checks can turn red on these.
-- `blocked`, `skipped` and `not_applicable` are `<skipped message="blocked: <reason>">` (`skipped:
-  …`, `not applicable: …`).
-- An agent's `qa_note` pass that no Swipium check or device evidence backs is
+- **A required flow that did not pass is `<failure type="REQUIRED_FLOW_NOT_PASSED">`**, even though
+  its outcome is `blocked`: a login button that does nothing turns the build red (see
+  [Required flows](#required-flows)).
+- Any other `blocked`, and `skipped` and `not_applicable`, are
+  `<skipped message="blocked: <reason>">` (`skipped: …`, `not applicable: …`).
+- An agent's `qa_note` pass in a run where no Swipium check exercised the app is
   `<skipped message="unverified manual claim (…)">`, never a passing testcase.
 - **Only high-severity findings are testcases.** An app finding is `<failure>`. A tool or
   environment finding (`WDA_UNREACHABLE`) is named `[high] tool/wda_unreachable` and is `<error>`;
@@ -451,10 +458,12 @@ the HTML report.
 
 **GitHub summary** is failure first, in this order:
 
-1. the risk badge and the gate line (`✅ PASS` or `❌ BLOCK`, with the policy reason);
+1. the risk badge, what the run tested (`Tested: launch and login. Not covered: the rest of the
+   app.`) and the gate line (`✅ PASS` or `❌ BLOCK`, with the policy reason);
 2. for a run that tested nothing, `Not tested: <reason> (<code>)` and the path of the log to read
-   (or `No log captured.`); otherwise up to 20 failures, each with its workflow, failing step
-   (`step #12 tap "Pay"`), failure code and reason, and `(flaky)` when attempts disagreed;
+   (or `No log captured.`); otherwise up to 20 failures (required flows that did not pass included),
+   each with its workflow, failing step (`step #12 tap "Pay"`), failure code and reason, and
+   `(flaky)` when attempts disagreed;
 3. the next action, then the counts (`Findings: N high · N medium · N low` and the `Workflows:`
    tally);
 4. the outcomes table (workflow, outcome with its flags, reason, evidence) and up to 10 findings;
@@ -509,13 +518,18 @@ finding:
   case-folded (`"Login"` and `"login "` are one workflow). A later attempt replaces an earlier one
   only from the same source: Swipium runs (flows, smoke) replace Swipium runs, and agent `qa_note`
   notes replace agent notes, and only a pass or fail replaces anything (a later `blocked`, `skipped`
-  or `not_applicable` keeps the last pass or fail as the outcome that counts). So two separate `qa_flow_run` calls that fail and then pass now pass the
-  gate, with the outcome marked `flaky` and the other attempts kept in `attempts[]`, while an
-  agent's pass note never clears a Swipium failure. Explore notes and in-flow `note` steps never
-  replace or get replaced, and findings are separate verdicts that are never replaced: a crash
-  finding still blocks after the flow passes on a retry. `qa_flow_run { repeat: N }` is one attempt
-  and still records its first failure. The CLI applies the same rule to reports saved by older
-  versions, so an old report can flip to PASS when re-rendered.
+  or `not_applicable` keeps the last pass or fail as the outcome that counts). So two separate
+  `qa_flow_run` calls that fail and then pass now pass the gate, with the outcome marked `flaky` and
+  the other attempts kept in `attempts[]`, while an agent's pass note never clears a Swipium failure.
+  Explore notes and in-flow `note` steps never replace or get replaced, and findings are separate
+  verdicts that are never replaced: a crash finding still blocks after the flow passes on a retry.
+  `qa_flow_run { repeat: N }` is one attempt and still records its first failure. The CLI applies the
+  same rule to reports saved by older versions, so an old report can flip to PASS when re-rendered.
+- **First-run and login results are the exception: their last attempt counts, whatever it is.** A
+  login that got stuck after an earlier pass is stuck, and `blocked` is how a first run says so. They
+  only replace each other (a flow or an agent note called `login` is another outcome).
+- **A required flow has to pass.** An outcome with `required: true` that did not end in a pass is a
+  failed workflow with the code `REQUIRED_FLOW_NOT_PASSED`. See [Required flows](#required-flows).
 - A failed workflow's code is the failure code of its first failing step, else its category, else
   `UNKNOWN`.
 - A finding's code is its failure code, else its kind.
@@ -577,13 +591,60 @@ finding:
   `BLOCKED` when something else blocked too), and the report names the flows and says to re-run
   with a larger `qa_start_session { budget }`. A blocked exploration (blockers, only unsafe actions
   left, a session-budget stop, `time budget reached` on `maxDurationMs`, or an alert with no close
-  button, leaving the app 3 times or no way back when nothing was explored) is also at least `caution`: coverage `BLOCKED` never comes with `ship`.
+  button, leaving the app 3 times or no way back when nothing was explored) is also at least
+  `caution`: coverage `BLOCKED` never comes with `ship`.
 - A `qa_flow_run` result is recorded as that flow's outcome, like a saved flow in `qa_smoke`.
 - A Swipium-generated flow that fails on a locator step is reported as automation drift (coverage
   `BLOCKED`, risk `caution`), not an app failure, but the gate still counts it as a failed workflow
   with its step's code (for example `ELEMENT_NOT_FOUND`), because the flow is broken. List that code
-  in `warnOn` to only warn, or repair the flow with `qa_flow_repair`. A `blocked` workflow, such as
-  one missing test data, never fails the gate.
+  in `warnOn` to only warn, or repair the flow with `qa_flow_repair`. A `blocked` workflow that is
+  not required, such as one missing test data, never fails the gate.
+
+### Required flows
+
+`qa_test_this` and `qa_first_run` record what came of getting into the app: one `first_run` result,
+and a `login` (or `create_account`) result when credentials were submitted. Credentials go in once,
+and the app gets 20 s to leave the form.
+
+| What happened | Result | Gate |
+| --- | --- | --- |
+| Reached the home, or left the login | `pass` | passes |
+| Still on the login after 20 s (dead button, endless spinner, server error), back on it, or its button stays disabled with the form filled in | `blocked`, required | **fails** |
+| A first-run control that changes nothing, onboarding screens that go round in a circle, the time or step cap (30 steps), or a `qa_first_run` call that paused and was not continued | `blocked`, required | **fails** |
+| The screen could not be read after submitting (it never stops moving, or the device stopped answering), or the run broke there | `blocked`, required, `mcp_limitation` | **fails** |
+| The app closed on the way | `blocked`, required, plus a crash finding | **fails** |
+| No credentials, a one-time code or PIN, rejected credentials, a screen that waits for an answer | `blocked`, `missing_test_data` | passes |
+| A permission prompt, a paywall, an alert, an unknown screen, a web view with nothing to read in place of a native login, another app in front, an error with a retry button on a screen past the login; the session budget ran out | `blocked` | passes |
+| Creating an account was refused (production-like environment) | `skipped` | passes |
+
+Every one of these but a pass is release risk `caution` at least. A required result is never recorded
+as `fail`: Swipium can't tell a broken button from a backend that is down, so the report shows the
+evidence and says what to check. Swipium knows credentials were rejected only when the app says so on
+screen, in English: a message in another language, or in an Android toast (which can't be read),
+reads as a stuck login and fails the gate. The reason then names rejected test credentials as a
+possible cause, so check the test account before looking for a bug.
+
+**"Could not read the screen after submitting"** is not an app bug. On Android, `uiautomator` can't
+read a screen that never stops moving, and an endless spinner looks the same as a healthy home with a
+looping animation, so Swipium doesn't let the gate pass on either. Set `SWIPIUM_ANDROID_DUMPER=agent`
+in the server env, which reads such screens (see [configuration](configuration.md)), turn the looping
+animation off in the test build, or check the device connection, then re-run. On iOS, check that
+WebDriverAgent still answers.
+
+A login typed with `qa_act` has no result of its own. The report says `Not judged: login`, and a
+`qa_note` about it is listed as an agent note.
+
+To go back to a warning:
+
+```json
+{ "blockOn": ["native_crash"], "warnOn": ["required_flow_not_passed"] }
+```
+
+`blockOn` must not be empty (an empty list blocks everything) and must not hold
+`failed_required_flow`, which matches every failure and is checked before `warnOn`. If you already
+have a `blockOn` list, keep its codes and only add the `warnOn` entry.
+
+### The policy file
 
 ```json
 {
@@ -603,8 +664,8 @@ Each failure is checked in this order:
    records why in `releasePolicyNotice` (`report.json`). **Unknown keys** (a typo such as
    `"warnon"`) don't make the file invalid: they are ignored, the CLI prints
    `⚠ <path>: unknown key(s) "warnon" ignored. Known keys: …` on stderr, and the report records the
-   same warning in `releasePolicyNotice`. The known keys are `blockOn`, `warnOn`, `ignoreKnown`, `ciAllowMutations` and
-   `$schema`.
+   same warning in `releasePolicyNotice`. The known keys are `blockOn`, `warnOn`, `ignoreKnown`,
+   `ciAllowMutations` and `$schema`.
 2. **`ignoreKnown`**: an exact code match (case and punctuation ignored) is suppressed.
 3. **`blockOn`**: a matching code blocks. An empty or missing `blockOn` blocks every failure. The
    token `failed_required_flow` matches every failure, so with it in `blockOn`, `warnOn` never

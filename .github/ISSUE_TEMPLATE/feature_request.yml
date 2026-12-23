@@ -1,0 +1,46 @@
+name: Feature request
+description: Something Swipium should do, or do in a better way.
+labels: ['enhancement']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This issue is public.** Do not paste credentials, tokens, one-time codes, customer data or private app data. Screenshots, screen recordings, UI trees and logs can contain them: Swipium never redacts screenshots, so check every file before you attach it.
+
+        Found a security problem? Do not open an issue. Follow the [security policy](https://github.com/GeroPalombo/swipium/blob/main/SECURITY.md).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do
+      description: The task, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would help
+      description: A rough idea is enough.
+    validations:
+      required: false
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Android Emulator
+        - iOS Simulator
+        - Both
+        - Neither
+    validations:
+      required: false
+  - type: markdown
+    attributes:
+      value: |
+        Physical devices are [out of scope for now](https://github.com/GeroPalombo/swipium/blob/main/docs/physical-devices.md).
+  - type: checkboxes
+    id: private-data
+    attributes:
+      label: Private data
+      options:
+        - label: I checked the text and files above, and they contain no credentials, tokens or private app data.
+          required: true

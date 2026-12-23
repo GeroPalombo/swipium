@@ -76,10 +76,7 @@ export function registerResolveTarget(server: McpServer, sessions: SessionStore)
         platform: z.enum(['android', 'ios']).optional(),
         device: z.string().optional().describe('Explicit adb serial / simulator udid or name / AVD name.'),
         preferRealDevice: z.boolean().optional().describe('Refused (PHYSICAL_DEVICE_UNSUPPORTED) when a phone is visible.'),
-        include: z
-          .array(z.enum(['context', 'plan']))
-          .optional()
-          .describe('Extra sections: context, plan.'),
+        include: z.array(z.enum(['context', 'plan'])).optional(),
       },
     },
     async ({ sessionId, projectRoot, platform, device, preferRealDevice, include }) => {

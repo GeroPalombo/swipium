@@ -32,9 +32,8 @@ export function registerWait(server: McpServer, sessions: SessionStore): void {
     {
       title: 'Wait for a setup condition',
       description:
-        'Wait for a setup condition instead of shell sleep: device_online (adb), metro_ready, wda_ready (after qa_wda start returned ' +
-        'status:"starting"), or simulator_booted (the bound iOS Simulator, after qa_ios boot returned status:"booting"). Returns ' +
-        'satisfied, or timedOut:true (call again). Jobs: qa_job_status waitMs.',
+        'Wait for a setup condition instead of shell sleep: device_online (adb), metro_ready, wda_ready (after qa_wda start), ' +
+        'or simulator_booted (the bound iOS Simulator, after qa_ios boot). Returns satisfied, or timedOut:true (call again). Jobs: qa_job_status waitMs.',
       inputSchema: {
         sessionId: z.string(),
         for: z.enum(['device_online', 'metro_ready', 'wda_ready', 'simulator_booted']),
@@ -43,9 +42,7 @@ export function registerWait(server: McpServer, sessions: SessionStore): void {
           .int()
           .min(0)
           .optional()
-          .describe(
-            `default ${DEFAULT_WAIT_TIMEOUT_MS}; values above SWIPIUM_MAX_WAIT_MS (default ${MAX_WAIT_TIMEOUT_MS}) are clamped. On timedOut, call again to keep waiting.`,
-          ),
+          .describe(`default ${DEFAULT_WAIT_TIMEOUT_MS}; values above SWIPIUM_MAX_WAIT_MS (default ${MAX_WAIT_TIMEOUT_MS}) are clamped.`),
       },
     },
     async ({ sessionId, for: cond, timeoutMs }) => {

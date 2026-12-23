@@ -19,9 +19,9 @@ export function registerFlowRepair(server: McpServer, sessions: SessionStore): v
       inputSchema: {
         sessionId: z.string(),
         flow: z.string().optional().describe('Flow name/path under .swipium/flows.'),
-        flowYaml: z.string().optional().describe('Inline flow YAML.'),
-        failedStep: z.number().int().min(0).describe('Zero-based failed step index from qa_flow_run.failedAtStep.'),
-        apply: z.boolean().optional().describe('Patch the flow file when safe (default false).'),
+        flowYaml: z.string().optional(),
+        failedStep: z.number().int().min(0).describe('qa_flow_run.failedAtStep (zero-based).'),
+        apply: z.boolean().optional().describe('Default false.'),
       },
     },
     async ({ sessionId, flow, flowYaml, failedStep, apply }) => {

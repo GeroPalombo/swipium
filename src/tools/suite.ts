@@ -676,12 +676,7 @@ export function registerSuite(server: McpServer, sessions: SessionStore): void {
         sessionId: z.string().optional(),
         projectRoot: z.string().optional(),
         suite: z.string().optional().describe('Suite file relative to .swipium/ (default suites/smoke.yaml).'),
-        force: z
-          .boolean()
-          .optional()
-          .describe(
-            'Overwrite .swipium/flows/<slug>.yaml even when it was edited by hand since the last compile (default: keep it, write <slug>.yaml.new).',
-          ),
+        force: z.boolean().optional().describe('Overwrite hand-edited flows (default: keep them, write <slug>.yaml.new).'),
       },
     },
     async ({ sessionId, projectRoot, suite, force }) => {

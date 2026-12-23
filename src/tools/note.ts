@@ -76,11 +76,11 @@ export function registerNote(server: McpServer, sessions: SessionStore): void {
         "note; extra evidence goes in artifactUris (this session's URIs only, others are dropped).",
       inputSchema: {
         sessionId: z.string(),
-        workflow: z.string().describe('e.g. "Delete saved flight"'),
+        workflow: z.string(),
         outcome: z.enum(OUTCOMES),
         category: z.enum(CATEGORIES).optional().describe('Default for outcome:"fail" is app_bug; use mcp_limitation for tool problems.'),
         reason: z.string().optional(),
-        missingPrecondition: z.string().optional().describe('e.g. "no saved flight exists"'),
+        missingPrecondition: z.string().optional(),
         requiredState: z.string().optional(),
         recommendedSetup: z.string().optional(),
         artifactUris: z.array(z.string()).optional(),

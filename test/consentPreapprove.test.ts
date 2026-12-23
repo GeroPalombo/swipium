@@ -62,6 +62,7 @@ const reset = () => {
 const RUNS_CODE = [
   'build_from_source',
   'flow_mutation_run',
+  'flow_proof_run',
   'ocr_run',
   'start_metro',
   'suite_fresh_state_replay',

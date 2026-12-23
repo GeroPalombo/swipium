@@ -1,8 +1,8 @@
 # Flows
 
-A flow is a replayable YAML script of steps under `.swipium/flows/`. Flows are the Flow V2 format: selector-bound input, visual steps, device-relative gestures, waits, setup and teardown, and a `structured`, `visual`, or `auto` mode. This page covers the file format, waiting, batching steps with an inline flow, variables, starter templates, compiling and repairing, and the CI policy. The tools themselves (`qa_flow_check`, `qa_flow_run`, `qa_flow_compile`, `qa_flow_repair`, `qa_smoke`) are in the [Tool Reference](tools.md#flows).
+A flow is a replayable YAML script of steps under `.swipium/flows/`. Flows are the Flow V2 format: selector-bound input, visual steps, device-relative gestures, waits, setup and teardown, and a `structured`, `visual`, or `auto` mode. This page covers the file format, waiting, batching steps with an inline flow, variables, starter templates, compiling and repairing, [checking a fix](#fix-check), and the CI policy. The tools themselves (`qa_flow_check`, `qa_flow_run`, `qa_flow_compile`, `qa_flow_repair`, `qa_smoke`) are in the [Tool Reference](tools.md#flows).
 
-**Contents**: [Example](#example) · [File format](#file-format) · [Step reference](#step-reference) · [Waiting for targets](#waiting-for-targets) · [Batching steps](#batching-steps) · [Variables](#variables) · [Starter templates](#starter-templates) · [Compile and repair](#compile-and-repair) · [POM suites](#pom-suites) · [CI policy](#ci-policy)
+**Contents**: [Example](#example) · [File format](#file-format) · [Step reference](#step-reference) · [Waiting for targets](#waiting-for-targets) · [Batching steps](#batching-steps) · [Variables](#variables) · [Starter templates](#starter-templates) · [Compile and repair](#compile-and-repair) · [POM suites](#pom-suites) · [Fix check](#fix-check) · [CI policy](#ci-policy)
 
 ## Example
 
@@ -134,13 +134,13 @@ A failure returns the failed step, a screenshot, and the `failureCode`, like any
 
 1. **Explicit variables**: `qa_flow_run {variables:{…}}` (or `qa_smoke {variables}`).
 2. **Stored session inputs**: values supplied through a needs-input answer (`qa_continue_from_blocker`) or first-run credentials. Values are never echoed; only their names are listed in `notes`.
-3. **The server environment, for `SWIPIUM_*` names only.** An empty value counts as unset, so the flow is blocked with `MISSING_TEST_DATA` ("Variables not available") instead of typing an empty string. Any other environment variable is never read, because a flow file can come from an untrusted repository. The step fails with `MISSING_FIXTURE` and a message such as `Variables not available: HOME (flows only read SWIPIUM_* environment variables; pass it via qa_flow_run { variables } or rename it SWIPIUM_HOME)`.
+3. **The server environment, for `SWIPIUM_*` names only.** An empty value counts as unset, so nothing empty is typed. Any other environment variable is never read, because a flow file can come from an untrusted repository. A step whose variable is missing fails with `MISSING_FIXTURE` and a message such as `Variables not available: HOME (flows only read SWIPIUM_* environment variables; pass it via qa_flow_run { variables } or rename it SWIPIUM_HOME)`.
 
 A missing variable is not locator drift, so the failure does not point at `qa_flow_repair`.
 
 **Secret names**: a variable name is split into parts (on `_`, `-`, digits, and camelCase, case-insensitive). It is a credential when a part contains `password`, `passwd`, `passcode`, `passphrase`, `secret`, `token`, or `apikey`; when a whole part is `pass`, `pwd`, `otp`, `totp`, `pin`, `cvv`, `cvc`, `key`, or `code` (or its plural); or when a part is a run-together form such as `OTPCODE`, `PINCODE`, `AUTHCODE`, or `SECRETKEY`. Its resolved value joins the session's redaction set and is scrubbed everywhere, and `inputText` treats it as secret. So `SWIPIUM_TEST_PASSWORD`, `SWIPIUM_VERIFICATION_CODE`, and `SWIPIUM_CLIENTSECRET` are secrets; `SWIPIUM_TEST_EMAIL`, `SWIPIUM_SHIPPING_ADDRESS`, and `SWIPIUM_KEYWORD` are not (before 2.3.5 any name containing `pin` or `key` counted). See [Secrets and redaction](concepts.md#secrets-and-redaction).
 
-Set `SWIPIUM_*` test data in the MCP server's `env` ([environment variables](../README.md#configuration--environment-variables)).
+Set `SWIPIUM_*` test data in the MCP server's `env` ([environment variables](configuration.md)).
 
 ## Starter templates
 
@@ -189,6 +189,91 @@ Compiling turns each test into `.swipium/flows/<test name>.yaml` (run it with `q
 | --- | --- | --- | --- |
 | `swipium suite lint [--strict]` | No errors (warnings allowed, unless `--strict`). | Errors, or any finding with `--strict`. | No `.swipium/pages`, the project root was not found, or an unknown option. |
 | `swipium suite compile [--suite <file>] [--force]` | Every test compiled. | | Nothing compiled, a test failed to compile, the project root was not found, or an unknown option. |
+
+## Fix check
+
+`qa_flow_run` with `prove` runs one frozen flow on the version that has the bug (`before`) and on the changed one (`after`), then says whether it failed before and passes now. It compares two versions of the app. It does not prove the cause: a server change or different data can also turn a failure into a pass, and every report says so.
+
+A flow for a dead login button:
+
+```yaml
+name: login works
+steps:
+  - assertVisible: "Sign in"
+  - inputText: { into: "Email", text: "${SWIPIUM_TEST_EMAIL}" }
+  - inputText: { into: "Password", text: "${SWIPIUM_TEST_PASSWORD}" }
+  - tap: "Log in"
+  - waitForVisible: "Welcome"
+```
+
+1. Install the version with the bug and prepare a session. Then call `qa_flow_run {sessionId, flowYaml, prove:"before", reset:"clear_data"}`. Approve the consent and poll the job with `qa_job_status`. The result is `{proofId:"p_7f3a91c2", state:"reproduced"}`.
+2. Change the app and install the new version.
+3. Call `qa_flow_run {sessionId, proofId:"p_7f3a91c2", prove:"after"}`. The result is `{state:"fixed", reportHtmlPath, prMarkdownUri}`.
+
+`before` runs the flow 2 times and `after` 3 times. The phases compare versions, not moments: if you already changed the app, run `after` first, then install an older build and run `before` with the same `proofId`.
+
+### States
+
+| State | Meaning |
+| --- | --- |
+| `reproduced` | `before` failed 2 of 2, with the same assertion or crash. |
+| `not_reproduced` | `before` passed 2 of 2. |
+| `fixed` | `before` was reproduced and `after` passed 3 of 3, healthy, on a version that is known to be different. |
+| `passes_now` | `after` passed 3 of 3, but the fix is not shown: no `before`, a `before` that didn't fail 2 of 2 the same way, the same version, a version that can't be read, or another kind of device. The reason says which. |
+| `not_fixed` | `after` still fails the same way, or it fails and there is no clear `before` failure to compare it with. |
+| `different_failure` | `after` fails in another way, or `before` passed and `after` fails. |
+| `flaky` | Runs of one version disagree ([repeated and cancelled runs](#repeated-and-cancelled-runs) included). |
+| `inconclusive` | The flow could not judge the app: a locator, the starting screen, a missing variable, the device, or the budget. |
+
+### Rules for the flow
+
+- It starts with `assertVisible` or `waitForVisible` (after any `prepareTarget`, `restartApp`, or similar). If that check fails, the run is `inconclusive`, not a bug.
+- It ends with `assertVisible` or `waitForVisible` after the last action. That text must not be on the first screen already, and must not be text the flow types. `assertNotVisible` and `assertVisual` are allowed, but don't count as that check.
+- A failing `tap` or `inputText` is `inconclusive`. If the missing button is the bug, put an `assertVisible` for it before the `tap`.
+- Secrets go in `${VAR}`. A literal secret is refused. `@eN` refs and OCR steps are refused too.
+- The flow, its images, `reset`, the platform, and the app id are frozen by the first run. Another `flowYaml` with a `proofId` is `INVALID_ARGUMENT`.
+
+### Reset
+
+`reset` applies before every repetition and can't change after the first run.
+
+- **`none`** (default) only relaunches the app. If the flow logs in and the app remembers it, the next repetition doesn't start on the login screen and the check is `inconclusive`: log out in `teardown`, or use `clear_data`.
+- **`clear_data`** deletes the app's data: `pm clear` on Android, uninstall and reinstall of the same `.app` on a simulator. Swipium copies and checks the `.app` before it uninstalls anything.
+
+Limits of `clear_data`:
+
+- **React Native debug builds** download their code again after the wipe, so this project's Metro must be serving and the app open and connected to it (`BUNDLE_LOSS_REFUSED` otherwise).
+- **Expo development builds** are refused (`BUNDLE_LOSS_REFUSED`), because they would open the dev launcher instead of the app. Use `reset:"none"` and log out in `teardown`.
+- **iOS system apps**, and an installed app that can't be read, are refused (`UNSAFE_ACTION_REFUSED`).
+- **The iOS Keychain** can survive a reinstall. If the app then opens already logged in, the run is `inconclusive`; log out in `teardown`.
+
+A fix check needs the UI tree, so an iOS Simulator without WebDriverAgent is refused with `BACKEND_UNSUPPORTED`.
+
+One consent (`flow_proof_run`) covers the whole phase: restarts, data deletion, repetitions, and the flow's mutating steps.
+
+### Versions
+
+- Android: SHA-256 of the installed APKs, splits included.
+- iOS: a hash of the installed `.app` contents.
+- React Native and Expo debug builds: a hash of the bundle that this project's local Metro serves. The APK alone says nothing about the JS code there.
+
+A version that can't be read gives `passes_now`, never `fixed`.
+
+### Repeated and cancelled runs
+
+Every finished phase stays in the history, so running `after` again on the same build until it passes gives `flaky`, not `fixed`.
+
+Once the check has one finished phase, a failure also counts when its phase was cancelled: if the same version passes later, the result is `flaky`. Cancelling the very first phase saves nothing.
+
+### What is saved
+
+`.swipium/proofs/<proofId>.json` keeps the flow, its hash, versions, results, and evidence links, so `after` works after a server restart. Variable values are never saved: send `variables` again or use `SWIPIUM_*`. If a non-secret value changed between phases, the result warns. The file is local and can be edited. It avoids mistakes; it is not a signature. `swipium gc` does not delete it, but old sessions, and the screenshots in them, do expire. `.swipium/` is git-ignored.
+
+The report has a Before / After block with the evidence, and `prMarkdownUri` holds the text for a pull request. Read the flow and its final check before you trust the result: a check that doesn't describe the bug proves nothing about it. In `report.json` the block is `fixChecks`.
+
+The state is also the flow's outcome in the session, so it reaches the release gate: `fixed` and `passes_now` count as a pass; `reproduced`, `not_fixed`, `different_failure` and `flaky` as a failure; `inconclusive` is `blocked` and `not_reproduced` is `skipped`. Each fix check has one outcome, and the latest phase run in that session replaces it.
+
+With `issueId`, a `fixed` result marks that [issue](tools.md#qa_issue_log) fixed and verified. Without it, the issue log is not touched.
 
 ## CI policy
 

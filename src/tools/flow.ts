@@ -33,6 +33,7 @@ import { validateCiMutationPolicy, validateCiVariables } from '../ci/preflight.j
 import { requireConsent, consumeConsent } from '../consent/consent.js';
 import { displayArgv } from '../lib/commandTemplate.js';
 import { stableHash } from '../lib/stableHash.js';
+import { handleProof } from '../proof/tool.js';
 import { isToolListed } from '../core/capabilityGroups.js';
 import { currentSignal } from '../lib/abortScope.js';
 import { GitScopeForbiddenError } from '../lib/spawn.js';
@@ -409,6 +410,13 @@ export function registerFlow(server: McpServer, sessions: SessionStore): void {
           .optional()
           .describe('run: ${VAR} values (over session inputs and SWIPIUM_* env); secret-like names are redacted.'),
         repeat: z.number().int().min(1).max(10).optional().describe('run: repeat N times to classify flakes.'),
+        prove: z
+          .enum(['before', 'after'])
+          .optional()
+          .describe('Fix check (docs/flows.md#fix-check): before = app with the bug, after = changed app.'),
+        proofId: z.string().optional().describe('prove: reuse its saved flow.'),
+        reset: z.enum(['none', 'clear_data']).optional().describe('prove: before each repetition.'),
+        issueId: z.string().optional().describe('prove: issue to close when fixed.'),
         consentId: z.string().optional().describe('run: consent for mutating / OCR steps.'),
         approve: z.boolean().optional(),
         backend: z
@@ -425,9 +433,11 @@ export function registerFlow(server: McpServer, sessions: SessionStore): void {
           .describe('plan: Appium session hints.'),
       },
     },
-    async ({ mode, sessionId, projectRoot, flow, flowYaml, variables, repeat, consentId, approve, backend, appium }) => {
+    async (args) => {
+      const { mode, sessionId, projectRoot, flow, flowYaml, variables, repeat, consentId, approve, backend, appium } = args;
       const effectiveMode = mode ?? 'run';
       const notes: string[] = [];
+      if (args.prove || args.proofId || args.reset || args.issueId) return qaAnnotate(await handleProof(sessions, args, notes), notes);
 
       // ---- mode:"plan": read-only execution preview (merged twin, 1.5.0). ----
       if (effectiveMode === 'plan') {

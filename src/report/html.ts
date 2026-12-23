@@ -8,13 +8,16 @@ import { downscalePng } from '../lib/png.js';
 import { artifactDirectoryName, decodeUriSegment } from '../session/store.js';
 import {
   isNotTested,
+  isRequiredNotPassed,
   latestAttempts,
+  REQUIRED_NOT_PASSED,
   reportPolicyVerdicts,
   type ReportData,
   type ReportFinding,
   type ReportNote,
   type ReportStep,
 } from './export.js';
+import { fixChecksHtml, fixChecksOf } from '../proof/render.js';
 import { scrubLogCredentials } from '../lib/redact.js';
 import { pickNotTestedLog, readLogTail, readRegularFile, resolveSessionFile } from './logTail.js';
 import { applyPolicy, loadPolicy, type PolicyDecision } from './policy.js';
@@ -356,10 +359,12 @@ async function failuresHtml(ctx: RenderCtx, steps: ReportStep[], failed: ReportN
   if (!failed.length && !findings.length) out.push('<p class="muted">No failed workflows and no findings.</p>');
   for (const n of failed) {
     const step = failingStep(n, steps);
-    const code = step?.failureCode ?? n.category;
+    const code = isRequiredNotPassed(n) ? REQUIRED_NOT_PASSED : (step?.failureCode ?? n.category);
     const logUri = outcomeLogUri(n, code, steps, findings);
     const shotUri = step?.screenshotUri ?? evidenceUris(n).find((u) => isImageUri(u, byUri.get(u)));
-    const shot = shotUri ? await img.render(shotUri, `${n.workflow} failure`) : '<span class="missing">no screenshot</span>';
+    const shot = shotUri
+      ? await img.render(shotUri, `${n.workflow} failure`)
+      : `<span class="missing">${esc(n.checkpointSkipped ?? 'no screenshot')}</span>`;
     const flags = outcomeFlags(n)
       .map((f) => `<span class="flag warn">${esc(f)}</span>`)
       .join('');
@@ -405,6 +410,7 @@ async function renderNotTested(ctx: RenderCtx, r: ReportData, gate: Gate, steps:
   // A crash or a failed workflow before the blocker still matters: show it, just after the log.
   const { failed, findings } = failuresOf(r);
   if (failed.length || findings.some((f) => f.severity === 'high')) out.push(...(await failuresHtml(ctx, steps, failed, findings)));
+  out.push(await fixChecksHtml(fixChecksOf(r), esc, (uri, alt) => ctx.img.render(uri, alt)));
   out.push(await timelineHtml(steps, ctx.img, true));
   return page(`Swipium: not tested ${r.appId ?? ''}`.trim(), out.join('\n'));
 }
@@ -430,12 +436,16 @@ export async function renderReportHtml(report: ReportData, opts: RenderHtmlOptio
   out.push(
     `<section class="banner ${gate.tone}" id="verdict"><div class="verdict">Release gate: ${esc(gate.verdict)}</div>` +
       `<p>${esc(gate.reason)}</p>${partialLine(r)}` +
+      (r.scope?.text ? `<p>${esc(r.scope.text)}</p>` : '') +
       (r.executiveSummary?.nextAction ? `<p><strong>Next action:</strong> ${esc(r.executiveSummary.nextAction)}</p>` : '') +
       '</section>',
   );
   out.push(
     '<nav><a href="#failures">Failures</a><a href="#outcomes">Outcomes</a><a href="#timeline">Timeline</a><a href="#env">Environment</a><a href="#artifacts">Artifacts</a></nav>',
   );
+
+  const checks = await fixChecksHtml(fixChecksOf(r), esc, (uri, alt) => img.render(uri, alt));
+  if (checks) out.push(checks);
 
   // (2) Failures and findings.
   out.push(...(await failuresHtml(ctx, steps, failed, sortedFindings)));

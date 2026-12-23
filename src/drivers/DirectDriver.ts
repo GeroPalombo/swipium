@@ -316,7 +316,9 @@ export class DirectDriver implements Driver {
   }
 
   async clearData(pkg: string): Promise<void> {
-    await this.adb(['shell', 'pm', 'clear', shellAppId(pkg)]);
+    // Some versions print "Failed" and still exit 0.
+    const r = await this.adb(['shell', 'pm', 'clear', shellAppId(pkg)]);
+    if (/^\s*Failed\b/m.test(r.stdout)) throw new Error(`pm clear ${pkg} failed: ${r.stdout.trim().slice(0, 200)}`);
   }
 
   async imeShown(): Promise<boolean> {

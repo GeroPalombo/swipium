@@ -142,7 +142,7 @@ function withoutSwipiumNoise(log: string): string[] | undefined {
 /** The last crash / ANR block, preferring the app under test's (`Process: <appId>` right after the
  *  FATAL line); undefined when the log has none. `appOnly`: only the app's own block counts (the
  *  crash buffer keeps other processes' and older crashes). */
-function crashBlock(log: string, appId?: string, appOnly = false): string | undefined {
+export function crashBlock(log: string, appId?: string, appOnly = false): string | undefined {
   const lines = withoutSwipiumNoise(log);
   if (!lines) return undefined;
   let start = -1;

@@ -544,7 +544,10 @@ export async function prepareIos(
       return {
         ok: false,
         failureCode: 'WDA_UNREACHABLE',
-        error: `WDA required but unreachable at ${wdaUrl}. Start WebDriverAgent (qa_wda) then retry.`,
+        error: `WDA required but unreachable at ${wdaUrl}. Start WebDriverAgent (qa_wda setup), then retry.`,
+        nextSteps: [
+          `Run qa_wda { sessionId:"${session.id}", action:"setup", device:"${pick.udid}" } (builds if needed and starts it), poll qa_job_status until done, then retry.`,
+        ],
         udid: pick.udid,
         name: pick.name,
         bundleId,

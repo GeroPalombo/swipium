@@ -2,19 +2,19 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.GeroPalombo/swipium",
   "title": "Swipium",
-  "description": "Mobile QA on local Android Emulators and iOS Simulators: autopilot tests, evidence, reports.",
+  "description": "Mobile testing MCP server for coding agents: QA apps on a local Android Emulator or iOS Simulator.",
   "repository": {
     "url": "https://github.com/GeroPalombo/swipium",
     "source": "github"
   },
   "websiteUrl": "https://swipium.com",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "swipium",
-      "version": "2.5.0",
+      "version": "2.6.0",
       "transport": {
         "type": "stdio"
       },

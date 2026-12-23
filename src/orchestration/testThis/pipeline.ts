@@ -13,7 +13,8 @@ import { prepareIos } from '../../services/prepareIos.js';
 import { androidTargetAvd } from '../../session/attach.js';
 import { runSmoke } from '../../services/smoke.js';
 import { linkExploreStep, runExplore } from '../../explore/runner.js';
-import { runFirstRun, resolveFirstRunPolicy, observeScreen } from '../../firstRun/firstRunRunner.js';
+import { runFirstRun, resolveFirstRunPolicy, observeScreen, type LoginOutcome } from '../../firstRun/firstRunRunner.js';
+import { isRequiredNotPassed, latestAttempts } from '../../report/export.js';
 import { planFirstRun } from '../../firstRun/firstRunPlanner.js';
 import type { AppMapPatch, ScreenPurpose } from '../../firstRun/types.js';
 import { generateAndCompileSuite, type SuiteGenerationResult } from '../../services/suiteGenerate.js';
@@ -60,6 +61,7 @@ const FIRST_RUN_TRIGGER_PURPOSES: ReadonlySet<ScreenPurpose> = new Set<ScreenPur
   'login',
   'create_account',
   'login_or_create_account',
+  'credential_setup',
   'otp_or_email_verification',
   'onboarding',
   'permissions_prompt',
@@ -393,12 +395,15 @@ export async function runExecutePipeline(sessions: SessionStore, session: Sessio
 
     let pendingQuestion: NeedsInputPayload | undefined;
     let firstRunState: string | undefined; // drives the explicit test_login outcome
+    let loginOutcome: LoginOutcome | undefined; // the runner's verdict (and note) on submitted credentials
     // ---- C1.5 first-run autonomy: when the app appears gated AND the environment
     //      is a disposable test/staging one where generated accounts are policy-safe, progress
     //      through auth/onboarding before exploring. Safe-by-default: in an unknown/production-like
     //      environment the decision is "not allowed" and this block is skipped (pre-login coverage
     //      stands, and the optional credentials question is still surfaced). ----
     if ((smoke.baseline.launch as { outcome?: string } | undefined)?.outcome !== 'fail') {
+      const notesBefore = session.notes.length;
+      const loginBefore = session.auth.loginPerformedAt;
       try {
         // Fix Group 5: trigger first-run from the ACTUAL first runtime screen, not only the static
         // auth signal. Classify the current screen read-only; if it is auth/onboarding/paywall/
@@ -438,10 +443,23 @@ export async function runExecutePipeline(sessions: SessionStore, session: Sessio
           sessions.addWorkaround(session, `first-run: ${fr.pathTaken} path > ${fr.accountOutcome} (${fr.environment.environment} env)`);
           frProg.done(`first-run ${fr.state}, account ${fr.accountOutcome}`);
           firstRunState = fr.state;
+          loginOutcome = fr.loginOutcome;
           if (fr.needsInput && !isLoginDeclined(session)) pendingQuestion = firstRunQuestion(fr.needsInput, session.id, attempted);
         }
       } catch (e) {
         log('warn', 'test_this first-run autonomy failed', { jobId: job.jobId, err: String(e) });
+        // A first run that broke is a result too: without it the report would only show the launch.
+        // Once a password was typed the login is unproven, so the gate must not pass on it.
+        const typed = session.auth.loginPerformedAt !== loginBefore;
+        if (!signal?.aborted && !session.notes.slice(notesBefore).some((n) => n.origin === 'first_run'))
+          sessions.addNote(session, {
+            at: Date.now(),
+            workflow: 'first_run',
+            origin: 'first_run',
+            outcome: 'blocked',
+            required: typed,
+            reason: `first run ${typed ? 'broke after the login was filled in' : 'could not start'}: ${String((e as Error)?.message ?? e).slice(0, 200)}`,
+          });
       }
     }
 
@@ -455,46 +473,44 @@ export async function runExecutePipeline(sessions: SessionStore, session: Sessio
         { needsInput: pendingQuestion },
       );
     }
-    // Goal test_login always ends with an explicit login outcome, never a silent pass.
-    if (a.goal === 'test_login') {
+    // Goal test_login always ends with an explicit login outcome, never a silent pass. The first run
+    // records it when it submitted credentials; without that there is no login to call a pass.
+    // Nor does "not performed this time" replace an earlier login that got stuck: that one stays open.
+    const loginStillOpen = latestAttempts(session.notes).some(
+      (n) => n.workflow === 'login' && n.origin === 'first_run' && isRequiredNotPassed(n),
+    );
+    if (a.goal === 'test_login' && !loginOutcome && !loginStillOpen) {
       const auth = session.auth;
-      const loggedIn = auth.loginPerformed === true && firstRunState === 'completed';
       sessions.addNote(
         session,
-        loggedIn
+        auth.loginPerformed && firstRunState !== 'completed'
           ? {
               at: Date.now(),
               workflow: 'login',
-              outcome: 'pass',
-              reason: 'logged in with the provided credentials; first-run gates cleared',
+              origin: 'first_run',
+              outcome: 'blocked',
+              reason: `the login was started but not finished (first-run: ${firstRunState ?? 'not run'}); check the screenshots`,
             }
-          : auth.loginPerformed
-            ? {
-                at: Date.now(),
-                workflow: 'login',
-                // Not proven an app bug (wrong credentials, OTP, onboarding): blocked, with evidence to check.
-                outcome: 'blocked',
-                reason: `credentials were submitted but the run did not get past the login/first-run gates (first-run: ${firstRunState ?? 'not run'}); check the screenshots`,
-              }
-            : {
-                at: Date.now(),
-                workflow: 'login',
-                outcome: 'blocked',
-                ...(auth.loginScreenSeen
-                  ? {
-                      category: hasUsableCredentials(session) ? undefined : ('missing_test_data' as const),
-                      reason: 'a login screen was seen but the login was not performed',
-                      recommendedSetup:
-                        'Set SWIPIUM_TEST_EMAIL / SWIPIUM_TEST_PASSWORD in the server env (or answer the credentials question).',
-                    }
-                  : {
-                      reason:
-                        auth.authedAtStart === true
-                          ? 'no login screen reachable: the app started already logged in (persisted session); log out or clear app data to test login'
-                          : 'no login screen reachable: no login UI was observed in this run',
-                      missingPrecondition: 'a reachable login screen',
-                    }),
-              },
+          : {
+              at: Date.now(),
+              workflow: 'login',
+              origin: 'first_run',
+              outcome: 'blocked',
+              ...(auth.loginScreenSeen
+                ? {
+                    category: hasUsableCredentials(session) ? undefined : ('missing_test_data' as const),
+                    reason: 'a login screen was seen but the login was not performed',
+                    recommendedSetup:
+                      'Set SWIPIUM_TEST_EMAIL / SWIPIUM_TEST_PASSWORD in the server env (or answer the credentials question).',
+                  }
+                : {
+                    reason:
+                      auth.authedAtStart === true
+                        ? 'no login screen reachable: the app started already logged in (persisted session); log out or clear app data to test login'
+                        : 'no login screen reachable: no login UI was observed in this run',
+                    missingPrecondition: 'a reachable login screen',
+                  }),
+            },
       );
     }
 

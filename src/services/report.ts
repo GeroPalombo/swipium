@@ -14,6 +14,7 @@ import { toolVerdictFor } from '../report/toolHealth.js';
 import { getDriver } from '../session/attach.js';
 import { restoreNetwork } from '../tools/network.js';
 import { buildAgentSummary, releaseAssessment } from '../report/summary.js';
+import { reportScope } from '../report/scope.js';
 import { renderReportHtml } from '../report/html.js';
 import { log } from '../lib/logger.js';
 import {
@@ -29,6 +30,7 @@ import {
   annotateAttempts,
   computeAttemptKey,
   isNotTested,
+  isRequiredNotPassed,
   workflowKey,
   latestAttempts,
   redactReportData,
@@ -58,6 +60,7 @@ import { wdaRecommendations, wdaTimingSummary } from '../lib/wdaTune.js';
 import { automationReadinessForSession, orderReadinessLabels, readinessForSession } from '../report/readiness.js';
 import type { ReadinessLabel } from '../report/readiness.js';
 import { deriveQaLevel } from '../report/qaLevel.js';
+import { sessionFixChecks } from '../proof/render.js';
 import { buildRunTestCatalog } from '../report/testCatalog.js';
 import { evidenceTaxonomyForNotes } from '../report/evidence.js';
 import { buildAppMap } from '../appMap/build.js';
@@ -117,6 +120,8 @@ export interface ReportOptions {
   /** The job generating this report (qa_test_this, qa_test_feature): it is running by definition,
    *  so it never marks its own report partial. */
   excludeJobId?: string;
+  /** Leave the persistent suite, the issue ledger and the app map alone (a fix check's own report). */
+  skipFold?: boolean;
 }
 
 export interface ReportResult {
@@ -229,8 +234,15 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
   const evidenceTaxonomy = evidenceTaxonomyForNotes(notes);
 
   const a = session.auth;
+  const loginNote = latestAttempts(notes).find(
+    (n) => n.origin === 'first_run' && (n.workflow === 'login' || n.workflow === 'create_account'),
+  );
   const authState = a.loginPerformed
-    ? 'login_performed'
+    ? loginNote?.outcome === 'pass'
+      ? 'login_performed'
+      : loginNote
+        ? 'login_not_passed (a password was typed; see the login outcome)'
+        : 'login_not_checked (a password was typed, Swipium did not check the result)'
     : a.authedAtStart === true && !a.loginScreenSeen
       ? 'logged_in_at_start (persisted session, login skipped)'
       : a.loginScreenSeen
@@ -290,7 +302,10 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
   // the same collapse the release gate and JUnit use (report/export.ts latestAttempts), so a flow that
   // failed and then passed on a separate run never blocks the banner while the gate passes.
   const gated = latestAttempts(notes);
-  const blockedCount = gated.filter((n) => n.outcome === 'blocked').length;
+  // Required flows that did not pass (a dead login) read as such, not as a missing precondition. The
+  // login says more than the first run it belongs to, so it goes first.
+  const requiredNotPassed = gated.filter(isRequiredNotPassed).sort((a, b) => +(a.workflow === 'first_run') - +(b.workflow === 'first_run'));
+  const blockedCount = gated.filter((n) => n.outcome === 'blocked' && !n.required).length;
   const APP_OWNED_FAIL_CATEGORIES = new Set(['app_bug', 'other']);
   // A Swipium-generated flow failing on a locator step is automation drift (category
   // 'other' + AUTOMATION_DRIFT_NOTE): a caution to repair the flow, never an app FAIL / BLOCK.
@@ -308,7 +323,7 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
   );
   const topHigh = high.find((f) => !isToolFinding(f)) ?? high[0];
   const topAppFailNote = appFailNotes[0];
-  const topBlockedNote = gated.find((n) => n.outcome === 'blocked');
+  const topBlockedNote = requiredNotPassed[0] ?? gated.find((n) => n.outcome === 'blocked');
   // No evidence => never SHIP. Only a Swipium-run check that
   // looked at the app's UI and found it healthy counts as exercising the app: a smoke or flow pass
   // whose oracle read the UI (a launch smoke with app=ok, so RedBox / blank were ruled out), or an
@@ -471,7 +486,17 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
     ),
   ];
   const explorationBlocked = session.exploration?.state === 'blocked';
+  // A sign-up Swipium refused to fill in: the app behind it was never seen.
+  const firstRunRefused = gated.some((n) => n.origin === 'first_run' && n.outcome === 'skipped');
   const coverageGaps = [
+    ...(firstRunRefused
+      ? [
+          {
+            reason: 'the first run stopped at an account form Swipium may not fill in here, so the app behind it was not covered',
+            next: 'Set SWIPIUM_TEST_EMAIL / SWIPIUM_TEST_PASSWORD in the server env, or allow generated accounts for this test environment, then re-run.',
+          },
+        ]
+      : []),
     ...(budgetSkipped.length
       ? [
           {
@@ -500,6 +525,11 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
     highSeverityCount,
     failCount: appFailCount,
     blockedCount: blockedCount + toolLimitationFailCount + driftFailCount,
+    requiredNotPassed: requiredNotPassed.map((n) => ({
+      workflow: n.workflow,
+      reason: n.reason ? redact(n.reason) : undefined,
+      recommendedSetup: n.recommendedSetup,
+    })),
     otherFailCount: otherFailNotes.length,
     topOtherFail: otherFailNotes[0]
       ? {
@@ -593,6 +623,7 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
     if (notTested && !notTested.reachedApp) return { status: 'NONE', summary: `Nothing was tested: ${notTested.reason}.` };
     if (
       blockedCount > 0 ||
+      requiredNotPassed.length > 0 ||
       toolLimitationNotes.length > 0 ||
       driftFailCount > 0 ||
       otherFailNotes.length > 0 ||
@@ -612,6 +643,7 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
       return { status: 'BLOCKED', summary };
     }
     if (notTested && countsAsNotTested) return { status: 'NOT_COVERED', summary: `Not covered: ${notTested.reason}.` };
+    if (firstRunRefused) return { status: 'PARTIAL', summary: `Not covered: ${coverageGaps[0].reason}.` };
     if (budgetSkipped.length)
       return {
         status: 'PARTIAL',
@@ -702,14 +734,16 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
   // ledger or the app map again (duplicate run history, duplicate issue events). The key is computed
   // from the run's content, not a counter: the report's own artifact saves persist the session too.
   const foldKey = runFoldKey(session);
+  // A fix check writes to the issue ledger only for the issue it was given (src/proof/tool.ts).
+  const foldNotes = notes.filter((n) => !n.proofId);
   const previousFold = session.lastFoldKey === foldKey ? lastFoldedReport(session) : undefined;
   if (previousFold) {
     persistentSuite = (previousFold.persistentSuite as Record<string, unknown> | null | undefined) ?? null;
     if (typeof previousFold.persistentSuiteWarning === 'string') suiteWarning = previousFold.persistentSuiteWarning;
-  } else
+  } else if (!options.skipFold)
     try {
       const now = new Date().toISOString();
-      const hasKnowledge = session.recordedActions.length > 0 || notes.length > 0 || !!session.exploration;
+      const hasKnowledge = session.recordedActions.length > 0 || foldNotes.length > 0 || !!session.exploration;
       // Actions/exploration recorded on a fatal error surface (RedBox, crash) are not app
       // knowledge; only the recorded outcomes are folded into the canonical suite then.
       const fatalSurface = nativeHealth === 'error' || appHealth === 'error';
@@ -719,7 +753,7 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
           pom,
           appId: appId ?? undefined,
           fixtures: session.fixtures,
-          notes: session.notes,
+          notes: foldNotes,
           exploration: fatalSurface ? undefined : session.exploration,
           platforms: casePlatformsFor(session), // the observed platform, not a default "android"
           source: 'report',
@@ -778,6 +812,7 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
   } catch {
     /* best-effort */
   }
+  const fixChecks = sessionFixChecks(session.root, notes);
   const report = {
     schemaVersion: 2,
     sessionId: session.id,
@@ -789,6 +824,7 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
     coverage,
     appVerdict,
     coverageVerdict,
+    ...(countsAsNotTested ? {} : { scope: reportScope(gated, ex?.summary.screensVisited ?? 0, a.loginPerformed === true) }),
     toolVerdict,
     automationBackend,
     readiness,
@@ -875,6 +911,7 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
     ),
     // The step timeline (already secret-safe in the store; the whole report is redacted again below).
     steps: (session.steps ?? []).map((st) => ({ ...st })),
+    ...(fixChecks.length ? { fixChecks } : {}),
     outcomeTally,
     categoryTally,
     outcomeByCategory,
@@ -929,7 +966,7 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
   if (previousFold) {
     for (const k of ['issues', 'issuesMarkdown', 'issueRecurrences', 'issueMetrics'] as const)
       if (previousFold[k] !== undefined) (report as Record<string, unknown>)[k] = previousFold[k];
-  } else
+  } else if (!options.skipFold)
     try {
       const platform: IssuePlatform = driver instanceof WdaDriver ? 'ios' : driver ? 'android' : 'unknown';
       const environment: IssueEnvironment =
@@ -951,7 +988,7 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
         logUri: f.logUri,
         failureCode: f.failureCode,
       }));
-      const bridgeNotes: BridgeNote[] = notes.map((n) => ({
+      const bridgeNotes: BridgeNote[] = foldNotes.map((n) => ({
         workflow: n.workflow,
         outcome: n.outcome,
         category: n.category,
@@ -1045,7 +1082,7 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
     } catch {
       /* best-effort: issue ledger is additive, never blocks the report */
     }
-  if (session.lastFoldKey !== foldKey) {
+  if (!options.skipFold && session.lastFoldKey !== foldKey) {
     session.lastFoldKey = foldKey;
     sessions.persist(session);
   }
