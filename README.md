@@ -21,6 +21,7 @@ An agent can already call `adb` and `simctl`, or tap through a device-control MC
 - **A verdict with evidence.** A run ends in SHIP, CAUTION or BLOCK, with the screenshots, logs and steps behind it. A run that tested nothing is never SHIP.
 - **Consent.** Builds, boots, installs and data wipes ask you first and show what will run.
 - **Repeatable flows.** Save a run as a YAML flow and replay the same steps later.
+- **Before and after.** Run one flow on the broken build and on the changed one, to [check a fix](#check-a-fix).
 
 ## Quickstart
 
@@ -89,6 +90,32 @@ Two calls: start the run and wait for it. The result carries the report head inl
 **Tool status:** PASS - No Swipium/MCP limitations or tool errors recorded in this run.
 ```
 
+## Check a fix
+
+Your agent says the login is fixed. To check it, Swipium runs the same flow on the build with the bug and on the changed one:
+
+```yaml
+name: login works
+steps:
+  - assertVisible: "Sign in"        # where the flow starts
+  - inputText: { into: "Email", text: "${SWIPIUM_TEST_EMAIL}" }
+  - inputText: { into: "Password", text: "${SWIPIUM_TEST_PASSWORD}" }
+  - tap: "Log in"
+  - waitForVisible: "Welcome"       # what the bug prevents
+```
+
+```text
+Agent > qa_flow_run { sessionId, flowYaml, prove: "before", reset: "clear_data" }     (build with the bug)
+        state: "reproduced", proofId: "p_7f3a91c2"                                    (failed 2 of 2)
+        ... changes the code, builds and installs the app ...
+Agent > qa_flow_run { sessionId, proofId: "p_7f3a91c2", prove: "after" }              (changed build)
+        state: "fixed", reportHtmlPath: "…/report/report.html"                        (passed 3 of 3)
+```
+
+Each call asks for one approval and runs as a job; the states above are the job's result. If the code is already changed, run `after` first and `before` on an older build. Without a build that shows the bug the result is `passes_now`, not `fixed`.
+
+`fixed` means that the flow failed on one version of the app and passes on another. It does not prove what caused the bug. States, rules and limits: [Fix check](docs/flows.md#fix-check).
+
 ## Starter prompts
 
 | Goal | Prompt |
@@ -96,6 +123,7 @@ Two calls: start the run and wait for it. The result carries the report head inl
 | Smoke test | "Use Swipium to smoke test this app: qa_test_this with goal smoke and waitForCompletion, then summarize the report." |
 | Test login | "Use Swipium to test login with goal test_login. Don't ask me for the password: type `${SWIPIUM_TEST_EMAIL}` and `${SWIPIUM_TEST_PASSWORD}` with qa_act." (set both in the server `env`; placeholders expand server-side and secret values are redacted) |
 | Reproduce a bug | "Use Swipium to reproduce this bug with goal reproduce_bug and goalText: 'checkout button does nothing after adding a coupon'. Attach the evidence." |
+| Check a fix | "Use a Swipium fix check on the login bug: run the flow on the current build with prove before, fix the code, install the new build, then run prove after and give me the result and its reason." |
 | Save a flow | "Turn the last Swipium run into a flow named login-smoke with qa_generate and save it." |
 | Release gate | "Run Swipium with goal release_gate and tell me whether the release gate passes." |
 
@@ -162,7 +190,7 @@ Every tool carries MCP annotations: read-only tools declare `readOnlyHint:true` 
 
 ## Where results go
 
-- **`<your repo>/.swipium/`** holds the app map, flows, test suite, issue ledger and your configuration.
+- **`<your repo>/.swipium/`** holds the app map, flows, fix checks, test suite, issue ledger and your configuration.
 - **`~/.swipium/runs/`** holds each session's evidence and reports. Sessions older than 30 days are pruned, except the newest 20 per project (both limits are configurable).
 
 Details, including what is added to `.gitignore` and how `scan` treats your config: [docs/configuration.md](docs/configuration.md#where-results-go).

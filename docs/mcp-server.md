@@ -8,7 +8,7 @@ interface, because WebDriverAgent can't restrict it (see [qa_wda](tools.md#qa_wd
 
 This page covers client setup, the protocol, and how the server behaves. Sessions, consent and the
 project root are explained in [concepts.md](concepts.md); every tool is in [tools.md](tools.md);
-environment variables are in the
+environment variables are in
 [configuration.md](configuration.md).
 
 **Contents**: [Requirements](#requirements) · [Server command](#server-command) ·
@@ -362,7 +362,7 @@ names with a credential part by the [secret-name rule](flows.md#variables) (`SWI
 `SWIPIUM_VERIFICATION_CODE`) are left out. Fixture
 seed scripts still get them, because they may sign in with the test account.
 
-Set these in the server's `env` (the complete list of variables is in the
+Set these in the server's `env` (the complete list of variables is in
 [configuration.md](configuration.md)):
 
 | Variable | Default | Effect |
