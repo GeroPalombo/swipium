@@ -190,6 +190,71 @@ Compiling turns each test into `.swipium/flows/<test name>.yaml` (run it with `q
 | `swipium suite lint [--strict]` | No errors (warnings allowed, unless `--strict`). | Errors, or any finding with `--strict`. | No `.swipium/pages`, the project root was not found, or an unknown option. |
 | `swipium suite compile [--suite <file>] [--force]` | Every test compiled. | | Nothing compiled, a test failed to compile, the project root was not found, or an unknown option. |
 
+## Fix check
+
+`qa_flow_run` with `prove` runs one frozen flow on the version that has the bug (`before`) and on the changed one (`after`), then says whether it failed before and passes now. It compares two versions of the app. It does not prove the cause: a server change or different data can also turn a failure into a pass, and every report says so.
+
+A flow for a dead login button:
+
+```yaml
+name: login works
+steps:
+  - assertVisible: "Sign in"
+  - inputText: { into: "Email", text: "${SWIPIUM_TEST_EMAIL}" }
+  - inputText: { into: "Password", text: "${SWIPIUM_TEST_PASSWORD}" }
+  - tap: "Log in"
+  - waitForVisible: "Welcome"
+```
+
+1. Install the version with the bug and prepare a session. Then call `qa_flow_run {sessionId, flowYaml, prove:"before", reset:"clear_data"}`. Approve the consent and poll the job with `qa_job_status`. The result is `{proofId:"p_7f3a91c2", state:"reproduced"}`.
+2. Change the app and install the new version.
+3. Call `qa_flow_run {sessionId, proofId:"p_7f3a91c2", prove:"after"}`. The result is `{state:"fixed", reportHtmlPath, prMarkdownUri}`.
+
+`before` runs the flow 2 times and `after` 3 times. The phases compare versions, not moments: if you already changed the app, run `after` first, then install an older build and run `before` with the same `proofId`.
+
+### States
+
+| State | Meaning |
+| --- | --- |
+| `reproduced` | `before` failed 2 of 2, with the same assertion or crash. |
+| `not_reproduced` | `before` passed 2 of 2. |
+| `fixed` | `before` was reproduced and `after` passed 3 of 3, healthy, on a version that is known to be different. |
+| `passes_now` | `after` passed 3 of 3, but the fix is not shown: no `before`, the same version, a version that can't be read, or another kind of device. The reason says which. |
+| `not_fixed` | `after` still fails the same way. |
+| `different_failure` | `after` fails in another way. |
+| `flaky` | Runs of one version disagree. Repeating `after` on the same build until it passes is also `flaky`. |
+| `inconclusive` | The flow could not judge the app: a locator, the starting screen, a missing variable, the device, or the budget. |
+
+### Rules for the flow
+
+- It starts with `assertVisible` or `waitForVisible` (after any `prepareTarget`, `restartApp`, or similar). If that check fails, the run is `inconclusive`, not a bug.
+- It ends with `assertVisible` or `waitForVisible` after the last action. `assertNotVisible` and `assertVisual` are allowed, but don't count as that check.
+- A failing `tap` or `inputText` is `inconclusive`. If the missing button is the bug, put an `assertVisible` for it before the `tap`.
+- Secrets go in `${VAR}`. A literal secret is refused. `@eN` refs and OCR steps are refused too.
+- The flow, its images, `reset`, the platform, and the app id are frozen by the first run. Another `flowYaml` with a `proofId` is `INVALID_ARGUMENT`.
+
+### Reset
+
+`reset` applies before every repetition. `none` (default) only relaunches the app. `clear_data` deletes the app's data: `pm clear` on Android, uninstall and install of the same `.app` on a simulator. Swipium copies and checks the `.app` before it uninstalls anything. The iOS Keychain can survive a reinstall; if the app then opens already logged in, the run is `inconclusive`, and logging out in `teardown` solves it. `clear_data` is refused for React Native and Expo debug builds, because it can lose the JS bundle connection.
+
+One consent (`flow_proof_run`) covers the whole phase: restarts, data deletion, repetitions, and the flow's mutating steps.
+
+### Versions
+
+- Android: SHA-256 of the installed APKs, splits included.
+- iOS: a hash of the installed `.app` contents.
+- React Native and Expo debug builds: a hash of the bundle that this project's local Metro serves. The APK alone says nothing about the JS code there.
+
+A version that can't be read gives `passes_now`, never `fixed`.
+
+### What is saved
+
+`.swipium/proofs/<proofId>.json` keeps the flow, its hash, versions, results, and evidence links, so `after` works after a server restart. Variable values are never saved: send `variables` again or use `SWIPIUM_*`. If a non-secret value changed between phases, the result warns. The file is local and can be edited. It avoids mistakes; it is not a signature. `swipium gc` does not delete it, but old sessions, and the screenshots in them, do expire. `.swipium/` is git-ignored.
+
+The report has a Before / After block with the evidence, and `prMarkdownUri` holds the text for a pull request. Read the flow and its final check before you trust the result: a check that doesn't describe the bug proves nothing about it.
+
+With `issueId`, a `fixed` result marks that [issue](tools.md#qa_issue_log) fixed and verified. Without it, the issue log is not touched.
+
 ## CI policy
 
 `qa_flow_check {ci:true}`, the flow CI preflight, and the report release gate (`qa_report` CI exports and `swipium report --fail-on-gate`) read an optional `.swipium/policy.json`:
