@@ -2,7 +2,7 @@
 
 Restart your MCP client after every upgrade; a client still running the old server gets `STALE_CLIENT` errors.
 
-- **From 2.5.0 to 2.6.0** ([full checklist](../CHANGELOG.md#260---unreleased)):
+- **From 2.5.0 to 2.6.0** ([full checklist](../CHANGELOG.md#260---2026-12-23)):
   - **Release gate:** a login or first run that gets stuck now fails it with `REQUIRED_FLOW_NOT_PASSED`, so some green CI runs turn red. To only warn, use `{"blockOn":["native_crash"],"warnOn":["required_flow_not_passed"]}`. Keep the codes you already have in `blockOn`; it can't be empty or hold `failed_required_flow`.
   - **Login:** credentials are submitted once, and the app gets up to 20 s to leave the form.
   - **`qa_first_run`:** a long call without `maxDurationMs` can return `state:"ready"`; call it again with the same arguments.

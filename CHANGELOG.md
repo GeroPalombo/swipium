@@ -2,7 +2,7 @@
 
 All notable public changes to Swipium are documented here.
 
-## 2.6.0 - Unreleased
+## 2.6.0 - 2026-12-23
 
 Swipium 2.6.0 makes the verdict depend on whether the app lets you in, and adds a way to check a fix. A login button that does nothing, or a spinner that never ends, used to end as SHIP; it is now CAUTION and fails the release gate. `qa_flow_run` can run one flow on the build with the bug and on the changed one, and says whether it failed before and passes now. Reports state what was tested and what was not, `swipium init` ends with what works on your machine and what to do next, and the README starts with the Quickstart. No tools were added or removed (still 55). `qa_flow_run` has four new optional inputs and many tool descriptions are shorter, so the schema hash changed: restart your MCP client.
 
