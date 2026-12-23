@@ -5,10 +5,30 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import type { CallToolResult } from '@modelcontextprotocol/client';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getIndex, readEvents } from '../src/issues/store.js';
+import { finishReinstalls } from '../src/proof/reset.js';
 import { SessionStore, type Session } from '../src/session/store.js';
 import { dump, FakeDriver, harness, structured, textOf, type NodeSpec } from './actFixFake.js';
+
+// A controlled clock: each poll pause moves the time forward at once instead of being slept, so every
+// production wait and deadline runs in full and costs nothing. Child processes keep real time.
+const clock = vi.hoisted(() => ({ ahead: 0 }));
+vi.mock('../src/lib/abortScope.js', async (original) => {
+  const real = await original<typeof import('../src/lib/abortScope.js')>();
+  return {
+    ...real,
+    sleepOrCancel: async (ms: number, signal?: Parameters<typeof real.sleepOrCancel>[1]) => {
+      real.throwIfCancelled(signal);
+      clock.ahead += Math.max(0, ms);
+      await new Promise((r) => setImmediate(r));
+      real.throwIfCancelled(signal);
+    },
+  };
+});
+const realNow = Date.now.bind(Date);
+beforeAll(() => void vi.spyOn(Date, 'now').mockImplementation(() => realNow() + clock.ahead));
+afterAll(() => void vi.restoreAllMocks());
 
 const APP = 'com.example.app';
 type Build = 'dead' | 'healthy' | 'crash' | 'flaky' | 'other_screen';
@@ -100,6 +120,10 @@ class LoginApp extends FakeDriver {
   override onTap = (_x: number, y: number) => {
     this.check();
     if (this.xml.includes('Log in') && y >= 500 && y <= 580) this.login();
+    else if (this.xml.includes('Log out') && y >= 900 && y <= 980) {
+      this.loggedIn = false;
+      this.xml = LOGIN;
+    }
   };
   protected login() {
     const works = this.build === 'healthy' || (this.build === 'flaky' && this.launches % 2 === 0);
@@ -182,7 +206,9 @@ async function prove(args: Record<string, unknown>, sid = id) {
   return { ask, job: await wait(started.jobId as string, sid), proofId: started.proofId as string };
 }
 async function wait(jobId: string, sid = id) {
-  const s = structured(await h.call('qa_job_status', { sessionId: sid, jobId, waitMs: 45_000 }));
+  // Not waitMs: its own pauses would move the clock under the job.
+  await vi.waitFor(() => expect(h.sessions.get(sid)!.jobs.get(jobId)!.status).not.toBe('running'), { timeout: 45_000, interval: 5 });
+  const s = structured(await h.call('qa_job_status', { sessionId: sid, jobId }));
   expect(s.terminal).toBe(true);
   return s as Record<string, unknown> & { state: string; result: Record<string, unknown> };
 }
@@ -269,6 +295,51 @@ describe('fix check on Android', () => {
     expect((await report()).executiveSummary).toMatchObject({ risk: 'block' });
   }, 60_000);
 
+  it('a crash, then a login that does nothing: never fixed when the final check was already on the first screen', async () => {
+    // "Log in" is on the login screen, so it passes when the button is dead.
+    const flowYaml = FLOW.replace('{ text: "Welcome", timeoutMs: 800 }', '"Log in"');
+    app.install('crash', 'a');
+    const b = await prove({ flowYaml, prove: 'before', reset: 'clear_data' });
+    expect(b.job.state).toBe('inconclusive');
+    expect(b.job.result.reason).toMatch(/already true on the first screen/);
+    expect(b.job.result.nextSteps).toEqual([expect.stringMatching(/start a new fix check with flowYaml/)]);
+    app.install('dead', 'b');
+    expect((await prove({ proofId: b.proofId, prove: 'after' })).job.state).toBe('inconclusive');
+  }, 60_000);
+
+  it('saves no variable value, and the next call says which variables to send', async () => {
+    app.install('dead', 'a');
+    const flowYaml = FLOW.replace('"Welcome"', '"Welcome ${NICK}"');
+    const variables = { ...vars, NICK: 'marta-lopez' };
+    const b = await prove({ flowYaml, prove: 'before', reset: 'clear_data', variables });
+    expect(b.job.state).toBe('reproduced');
+    const saved = readFileSync(join(root, '.swipium', 'proofs', `${b.proofId}.json`), 'utf8');
+    expect(saved).not.toContain('marta-lopez');
+    expect(saved).toContain('Welcome ${NICK}');
+    expect((b.job.result.nextSteps as string[])[0]).toMatch(/qa_prepare_target.*NICK:"\.\.\.", SWIPIUM_TEST_PASSWORD:"\.\.\."/);
+  }, 60_000);
+
+  it('an app whose window is in front did not close, even where pidof is missing', async () => {
+    app.isRunning = async () => false;
+    app.install('healthy', 'a');
+    const b = await prove({ flowYaml: FLOW, prove: 'before', reset: 'clear_data' });
+    expect(b.job.state).toBe('not_reproduced');
+  }, 60_000);
+
+  it('one device runs one phase at a time, also across sessions and for two approved calls', async () => {
+    app.install('dead', 'a');
+    const call = { sessionId: id, variables: vars, flowYaml: FLOW, prove: 'before', reset: 'clear_data' };
+    const consentIds = [];
+    for (let i = 0; i < 2; i++) consentIds.push(structured(await h.call('qa_flow_run', call)).consentId);
+    const both = await Promise.all(consentIds.map((consentId) => h.call('qa_flow_run', { ...call, consentId, approve: true })));
+    const states = both.map((r) => structured(r));
+    expect(states.filter((s) => s.state === 'running')).toHaveLength(1);
+    const other = await start();
+    const res = structured(await h.call('qa_flow_run', { ...call, sessionId: other }));
+    expect(res).toMatchObject({ failureCode: 'INVALID_ARGUMENT', what: expect.stringMatching(/emulator-5554 in session/) });
+    await wait(states.find((s) => s.jobId)!.jobId as string);
+  }, 60_000);
+
   it('the same crash twice is reproduced, and gone means fixed without a leftover finding', async () => {
     app.install('crash', 'a');
     const b = await prove({ flowYaml: FLOW, prove: 'before', reset: 'clear_data' });
@@ -300,6 +371,16 @@ describe('fix check on Android', () => {
     expect(a.job.result.reason).toMatch(/expected screen.*clear_data/);
     expect(app.clears).toBe(0);
   }, 90_000);
+
+  it('persisted login with reset:"none" and a log out in teardown completes the loop', async () => {
+    app.install('dead', 'a');
+    const flowYaml = `${FLOW}teardown:\n  - tap: "Log out"\n`;
+    const { proofId, job } = await prove({ flowYaml, prove: 'before', reset: 'none' });
+    expect(job.state).toBe('reproduced');
+    app.install('healthy', 'b');
+    expect((await prove({ proofId, prove: 'after' })).job.state).toBe('fixed');
+    expect(app.clears).toBe(0);
+  }, 60_000);
 
   it('server restarted between the phases: same result, once the variables are sent again', async () => {
     app.install('dead', 'a');
@@ -497,6 +578,19 @@ esac`,
     expect(calls().match(/simctl uninstall/g)).toHaveLength(1);
   }, 60_000);
 
+  it('a server that shuts down in the middle of the reinstall waits for the app to be back', async () => {
+    ios.install('dead', 'one');
+    writeFileSync(join(bin, 'slow'), '');
+    const call = { sessionId: id, variables: vars, flowYaml: FLOW, prove: 'before', reset: 'clear_data' };
+    const ask = structured(await h.call('qa_flow_run', call));
+    const s = structured(await h.call('qa_flow_run', { ...call, consentId: ask.consentId, approve: true }));
+    await expect.poll(() => /simctl uninstall/.test(calls()), { timeout: 10_000 }).toBe(true);
+    h.sessions.cancelJob(h.sessions.get(id)!, s.jobId as string); // what the shutdown does first
+    await finishReinstalls();
+    expect(existsSync(join(bin, 'sim', 'Login.app', 'Login'))).toBe(true);
+    expect(calls()).toMatch(/simctl install/);
+  }, 60_000);
+
   it('a reinstall that fails is inconclusive and says where the .app copy is', async () => {
     ios.install('dead', 'one');
     writeFileSync(join(bin, 'broken'), '');
@@ -505,6 +599,15 @@ esac`,
     const kept = /kept at (\S+\.app)/.exec((b.job.result.warnings as string[]).join('\n'))?.[1];
     expect(kept && existsSync(join(kept, 'Login'))).toBe(true);
   }, 60_000);
+
+  it('after a killed server left the app uninstalled, the refusal names the copy to install', async () => {
+    const copy = join(root, 'Login.app');
+    mkdirSync(copy);
+    rmSync(join(bin, 'sim', 'Login.app'), { recursive: true, force: true });
+    h.sessions.addEnvChange(h.sessions.get(id)!, `clear_data ${APP} by reinstall (fix check; .app copy: ${copy})`);
+    const res = await refused({ flowYaml: FLOW, prove: 'before', reset: 'clear_data' });
+    expect(JSON.stringify(res.nextSteps)).toContain(copy);
+  });
 
   it('refuses to clear data when the installed .app cannot be found, before uninstalling', async () => {
     rmSync(join(bin, 'sim', 'Login.app'), { recursive: true, force: true });

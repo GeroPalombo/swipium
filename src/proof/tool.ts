@@ -6,7 +6,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import { consumeConsent, requireConsent } from '../consent/consent.js';
 import type { Driver } from '../drivers/Driver.js';
-import { lookupFlowVar, missingVarMessage, parseFlow, type Flow } from '../flows/schema.js';
+import { lookupFlowVar, missingVarMessage, parseFlow, resolveVars, SECRET_VAR_NAME, type Flow } from '../flows/schema.js';
 import { loadFlowSource } from '../flows/source.js';
 import { FIXABLE_STATES, markFixed, verifyFixed } from '../issues/index.js';
 import { findRecord, getIndex } from '../issues/store.js';
@@ -25,11 +25,11 @@ import { flowMutationAffects, flowMutationRisk, mutationCommandLines } from '../
 import { jobPollCall } from '../tools/jobs.js';
 import type { IdentityTarget } from './identity.js';
 import { fixCheckMarkdown, fixCheckView, STATE_TITLES } from './render.js';
-import { clearDataProblem, resetCommands, type ProofReset } from './reset.js';
+import { clearDataProblem, leftoverCopy, resetCommands, type ProofReset } from './reset.js';
 import { runPhase, type PhaseOutcome, type PhaseRun } from './run.js';
 import { NOT_CAUSE, REPETITIONS, type ProofPhase, type ProofState } from './state.js';
 import { loadProof, newProofId, newSalt, proofDecision, proofRelPath, savePhase, type Proof } from './store.js';
-import { flowAssets, frozenHash, proofFlowProblems, variableFingerprints } from './validate.js';
+import { emptyFinalCheck, flowAssets, flowVariableNames, frozenHash, proofFlowProblems, variableFingerprints } from './validate.js';
 
 export interface ProofArgs {
   mode?: 'plan' | 'run';
@@ -64,10 +64,25 @@ function issueProblem(root: string, issueId: string): string | undefined {
   }
 }
 
-function missingVariables(flow: Flow, vars: Record<string, string>): string[] {
-  const used = [...JSON.stringify([flow.setup, flow.steps, flow.teardown]).matchAll(/\$\{([^}]+)\}/g)].map((m) => m[1]);
-  return [...new Set(used)].filter((n) => lookupFlowVar(n, vars) == null);
+const missingVariables = (flow: Flow, vars: Record<string, string>): string[] =>
+  flowVariableNames(flow).filter((n) => lookupFlowVar(n, vars) == null);
+
+/** A running job that uses this device: in this session, or in another session of this server. */
+function busyJob(sessions: SessionStore, session: Session, device: string): CallToolResult | undefined {
+  for (const s of [session, ...sessions.list().filter((o) => o.id !== session.id && o.device === device)])
+    for (const j of s.jobs.values())
+      if (j.status === 'running')
+        return refuse(
+          `Job ${j.jobId} (${j.kind}) is still using ${s === session ? "this session's device" : `${device} in session ${s.id}`}`,
+          'INVALID_ARGUMENT',
+          [`Wait for it with ${jobPollCall(s.id, j.jobId)}, or stop it with qa_job_cancel.`],
+        );
+  return undefined;
 }
+
+/** How to test a login without deleting data. The reset is frozen, so it takes a new fix check. */
+const LOG_OUT_INSTEAD =
+  'Use reset:"none" and log out at the end of the flow, so every run starts on the login screen: add `teardown: [{ tap: "Log out" }]` (it also runs after a failure). Or test a release build with reset:"clear_data".';
 
 /** Steps that count against the session's action budget, over every repetition. */
 function plannedActions(flow: Flow, times: number): number {
@@ -118,11 +133,8 @@ export async function handleProof(sessions: SessionStore, args: ProofArgs, notes
   if (!appId)
     return refuse('This session has no app yet', 'INVALID_ARGUMENT', ['Prepare the app under test with qa_prepare_target first.']);
   const target: IdentityTarget = { platform: driver.kind === 'wda' ? 'ios' : 'android', device, appId, root: session.root };
-  const busy = [...session.jobs.values()].find((j) => j.status === 'running');
-  if (busy)
-    return refuse(`Job ${busy.jobId} (${busy.kind}) is still using this session's device`, 'INVALID_ARGUMENT', [
-      `Wait for it with ${jobPollCall(session.id, busy.jobId)}, or stop it with qa_job_cancel.`,
-    ]);
+  const busy = busyJob(sessions, session, device);
+  if (busy) return busy;
 
   // ---- the frozen flow ----
   let base: Proof;
@@ -232,21 +244,36 @@ export async function handleProof(sessions: SessionStore, args: ProofArgs, notes
       ['Values are never saved with a fix check: pass them again in `variables`.'],
       INCONCLUSIVE,
     );
+  const empty = emptyFinalCheck(flow, (s) => resolveVars(s, variables).out);
+  if (empty)
+    return refuse(`This flow cannot back a fix check: ${empty}`, 'INVALID_FLOW', [
+      `${empty}${args.proofId ? ' A saved flow cannot change: start a new fix check with flowYaml.' : ''}`,
+    ]);
   const times = REPETITIONS[phase];
   const spent = sessions.budgetStop(session);
   const planned = plannedActions(flow, times);
   const left = session.budget.maxActions - session.counters.actions;
   if (spent || planned > left)
-    return qaStop(spent ?? `this phase needs about ${planned} actions and the session has ${left} left`, {
-      ...INCONCLUSIVE,
-      counters: session.counters,
-    });
+    return qaStop(
+      (spent ?? `this phase needs about ${planned} actions and the session has ${left} left`) +
+        (args.proofId ? `. Fix check ${args.proofId} is saved: a new session can continue it with the same proofId` : ''),
+      {
+        ...INCONCLUSIVE,
+        counters: session.counters,
+      },
+    );
   if (base.reset === 'clear_data') {
     const problem = await clearDataProblem(target);
-    if (problem)
+    if (problem) {
+      const copy = target.platform === 'ios' ? leftoverCopy(sessions, appId) : undefined;
       return refuse(`App data was not cleared: ${problem.what}`, problem.code, [
-        'Use reset:"none" with a log out in `teardown`, or test a release build.',
+        ...(copy ? [`An interrupted fix check may have left the app uninstalled. Install it again from ${copy}`] : []),
+        ...(problem.fix ? [problem.fix] : []),
+        ...(args.proofId
+          ? [`This fix check always uses reset:"clear_data". To change that, start a new one. ${LOG_OUT_INSTEAD}`]
+          : [LOG_OUT_INSTEAD]),
       ]);
+    }
   }
 
   // ---- one consent for the whole phase ----
@@ -285,8 +312,16 @@ export async function handleProof(sessions: SessionStore, args: ProofArgs, notes
         ' This one approval covers the whole phase.',
     });
   }
+  // Nothing is awaited between this check and createJob: two approved calls can't both start.
+  const taken = busyJob(sessions, session, device);
+  if (taken) return taken;
   const consent = { required: true, consentId: args.consentId, approved: true, payloadHash };
   ledger('approved', consent);
+
+  if (!args.proofId && base.reset === 'none' && !flow.teardown.length && flowVariableNames(flow).some((n) => SECRET_VAR_NAME.test(n)))
+    notes.push(
+      'reset:"none" keeps the app\'s data and cannot change later in this fix check. If a successful login is remembered, only the first `after` run starts on the login screen: use reset:"clear_data", or log out in `teardown`',
+    );
 
   // ---- the job ----
   const job = sessions.createJob(session, 'flow_proof');
@@ -440,7 +475,7 @@ async function finishPhase(
         )
       : undefined;
 
-  const next = nextStep(proof, phase, decision.state, session.id);
+  const next = nextStep(proof, phase, decision.state, session.id, sessions.inputVariables(session));
   const failing = outcome.record.attempts.find((a) => a.outcome !== 'pass');
   sessions.updateJobIfRunning(session, job, {
     status: 'done',
@@ -491,11 +526,15 @@ async function finishPhase(
   });
 }
 
-function nextStep(proof: Proof, phase: ProofPhase, state: ProofState, sessionId: string): string {
-  const call = (phase: ProofPhase) => `qa_flow_run { sessionId:"${sessionId}", proofId:"${proof.proofId}", prove:"${phase}" }`;
+function nextStep(proof: Proof, phase: ProofPhase, state: ProofState, sessionId: string, stored: Record<string, string>): string {
+  const flow = parseFlow(proof.flowYaml).flow;
+  const send = flow ? missingVariables(flow, stored) : [];
+  const vars = send.length ? `, variables:{ ${send.map((n) => `${n}:"..."`).join(', ')} }` : '';
+  const call = (phase: ProofPhase) => `qa_flow_run { sessionId:"${sessionId}", proofId:"${proof.proofId}", prove:"${phase}"${vars} }`;
+  const change = `change the app and install the new version with ${proof.platform === 'ios' ? 'qa_prepare_ios_target' : 'qa_prepare_target'} (saving the file is enough when its code comes from Metro)`;
   switch (state) {
     case 'reproduced':
-      return `change the app, install the new version, then ${call('after')}`;
+      return `${change}, then ${call('after')}`;
     case 'not_reproduced':
       return 'the flow does not show the bug: write one whose final check fails because of it, and start a new fix check';
     case 'fixed':
@@ -506,10 +545,10 @@ function nextStep(proof: Proof, phase: ProofPhase, state: ProofState, sessionId:
         : `to show the fix, install an older build that has the bug, then ${call('before')}`;
     case 'not_fixed':
     case 'different_failure':
-      return `look at the failure, change the app, install it, then ${call('after')}`;
+      return `look at the failure, ${change}, then ${call('after')}`;
     case 'flaky':
       return 'find out why the runs differ (timing, data, network) before changing the app again';
     case 'inconclusive':
-      return `fix the reason above, then repeat ${call(phase)}`;
+      return `if the reason is the device, the data or the app's state, fix it and repeat ${call(phase)}. The saved flow and reset cannot change: if one of them is the reason, start a new fix check with flowYaml, prove:"before" and the reset you need`;
   }
 }

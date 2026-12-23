@@ -5,9 +5,10 @@
 
 import { readFileSync } from 'node:fs';
 import type { Driver } from '../drivers/Driver.js';
-import { runFlow, visible, type FlowRunResult } from '../flows/run.js';
-import { resolveVars, type Flow } from '../flows/schema.js';
+import { queryVisibleNow, runFlow, visible, type FlowRunResult } from '../flows/run.js';
+import { lookupFlowVar, resolveVars, type Flow } from '../flows/schema.js';
 import { currentSignal, isAbortError, sleepOrCancel, throwIfCancelled } from '../lib/abortScope.js';
+import { isForegroundOf } from '../lib/launchWait.js';
 import { isSecureNode } from '../lib/redact.js';
 import { crashBlock } from '../oracle/record.js';
 import type { FindingRecord, MutationRecord, Session, SessionStore } from '../session/store.js';
@@ -19,7 +20,7 @@ import { judgeAttempt } from './judge.js';
 import { prepareReset, type ProofReset, type Resetter } from './reset.js';
 import { REPETITIONS, type ProofPhase, type VersionReading } from './state.js';
 import type { ProofAttempt, ProofPhaseRecord } from './store.js';
-import { startingAssertionIndex } from './validate.js';
+import { finalQueries, firstActionIndex, flowVariableNames, startingAssertionIndex } from './validate.js';
 
 /** How long the first screen may take to show up after a launch. */
 const FIRST_SCREEN_MS = 20_000;
@@ -78,7 +79,14 @@ async function latestCrash(driver: Driver, appId: string): Promise<string | unde
 async function processGone(driver: Driver, appId: string, findings: readonly FindingRecord[]): Promise<boolean> {
   if (!isAndroid(driver) && !findings.some((f) => f.kind === 'wrong_foreground_app' && f.severity === 'high')) return false;
   try {
-    return !(await driver.isRunning(appId)) && (await driver.isInstalled(appId)) && !(await driver.isRunning(appId));
+    if (await driver.isRunning(appId)) return false;
+    // `pidof` is missing on Android 5, and a failed call also reads as "not running": an app whose
+    // window is in front is alive whatever it says.
+    if (isAndroid(driver)) {
+      const owner = await driver.foregroundOwner();
+      if (owner === 'unknown' || isForegroundOf(owner, appId)) return false;
+    }
+    return (await driver.isInstalled(appId)) && !(await driver.isRunning(appId));
   } catch (e) {
     rethrowAbort(e);
     return false;
@@ -126,12 +134,38 @@ function foundText(session: Session, r: FlowRunResult): string[] | undefined {
   }
 }
 
+/** Are all the final checks already true? Asked right before the first action. */
+async function finalChecksHold(session: Session, driver: Driver, run: PhaseRun): Promise<boolean | 'unknown'> {
+  try {
+    for (const q of finalQueries(run.flow)) {
+      const { out, missing } = resolveVars(q, run.variables);
+      if (missing.length) return 'unknown';
+      if (!(await queryVisibleNow(session, driver, out))) return false;
+    }
+    return true;
+  } catch (e) {
+    rethrowAbort(e);
+    return 'unknown';
+  }
+}
+
+/** Puts `${NAME}` back in place of each value, so no variable value is saved with the fix check. */
+export function valueMasker(flow: Flow, variables: Record<string, string>): (s: string) => string {
+  const known = flowVariableNames(flow)
+    .map((name) => ({ name, value: lookupFlowVar(name, variables) ?? '' }))
+    .filter((v) => v.value.trim().length >= 3)
+    .sort((a, b) => b.value.length - a.value.length);
+  return (s) => known.reduce((t, v) => t.split(v.value).join(`\${${v.name}}`), s);
+}
+
 export async function runPhase(sessions: SessionStore, session: Session, driver: Driver, run: PhaseRun): Promise<PhaseOutcome> {
   const { target, phase, flow } = run;
   const total = REPETITIONS[phase];
   const warnings = new Set<string>();
   const passFindings: FindingRecord[] = [];
   const attempts: ProofAttempt[] = [];
+  const mask = valueMasker(flow, run.variables);
+  const firstAction = firstActionIndex(flow);
   let stepRange: [number, number] | undefined;
 
   run.onProgress?.('reading the installed version');
@@ -168,7 +202,14 @@ export async function runPhase(sessions: SessionStore, session: Session, driver:
       const findings: FindingRecord[] = [];
       const store = capturing(sessions, findings);
       const labelled = { ...flow, name: `${flow.name} (${phase} ${n}/${total})` };
-      const r = await runFlow(store, session, driver, labelled, { variables: run.variables, mutationConsent: run.consent });
+      let finalAtStart: boolean | 'unknown' = false;
+      const r = await runFlow(store, session, driver, labelled, {
+        variables: run.variables,
+        mutationConsent: run.consent,
+        beforeMainStep: async (i) => {
+          if (i === firstAction) finalAtStart = await finalChecksHold(session, driver, run);
+        },
+      });
       if (r.stepRange) stepRange = [stepRange?.[0] ?? r.stepRange[0], r.stepRange[1]];
       throwIfCancelled();
       const crashAfter = await latestCrash(driver, target.appId);
@@ -180,6 +221,8 @@ export async function runPhase(sessions: SessionStore, session: Session, driver:
           ...(crashAfter && crashAfter !== crashBefore ? { newCrash: crashAfter } : {}),
           processGone: await processGone(driver, target.appId, findings),
           reset: run.reset,
+          phase,
+          finalAtStart,
         },
         target.appId,
       );
@@ -190,15 +233,17 @@ export async function runPhase(sessions: SessionStore, session: Session, driver:
       attempts.push({
         outcome: verdict.outcome,
         ...(verdict.key ? { key: verdict.key } : {}),
-        reason: verdict.reason.slice(0, 900),
-        ...(verdict.step ? { step: verdict.step.slice(0, 380) } : {}),
+        reason: mask(verdict.reason).slice(0, 900),
+        ...(verdict.step ? { step: mask(verdict.step).slice(0, 380) } : {}),
         ...(verdict.failureCode ? { failureCode: verdict.failureCode } : {}),
-        ...(texts?.length ? { foundText: texts } : {}),
+        ...(texts?.length ? { foundText: texts.map((x) => mask(x).slice(0, 120)) } : {}),
         evidenceUris: [...new Set(uris)].slice(0, 10),
         durationMs: Date.now() - started,
       });
       const teardown = r.steps.find((s) => s.phase === 'teardown' && !s.ok);
       if (teardown) warnings.add(`${phase}: teardown step ${teardown.index} (${teardown.kind}) failed`);
+      const odd = verdict.outcome === 'pass' ? findings.find((f) => f.layer === 'app') : undefined;
+      if (odd) warnings.add(`${phase}: the flow passed, but the app also showed: ${odd.detail}`);
       if (verdict.outcome === 'pass') passFindings.push(...findings.filter((f) => f.severity !== 'high'));
       if (verdict.outcome === 'inconclusive') break; // more runs can't settle it
     }
