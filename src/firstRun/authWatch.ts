@@ -31,6 +31,9 @@ export interface AuthSubmission {
   text: string;
   /** The app the form was in (a web login can live in a browser tab). */
   owner: string;
+  /** The form itself was drawn by a web page whose fields could be read: when that page goes blank,
+   *  it is loading or broken. A native form that gives way to a web view did go away. */
+  inCanvas: boolean;
   /** The app was seen refusing the data (kept: a snackbar or an alert goes away). */
   rejected?: boolean;
 }
@@ -64,6 +67,7 @@ function staticLabels(elements: SnapshotElement[]): Set<string> {
 
 export function captureSubmission(s: WatchedScreen, intent: AuthIntent, at = Date.now()): AuthSubmission {
   const fields = requiredInputsFor(s.elements);
+  const canvases = (s.nodes ?? []).filter((n) => CANVAS_CLS.test(n.cls));
   return {
     at,
     intent,
@@ -74,6 +78,9 @@ export function captureSubmission(s: WatchedScreen, intent: AuthIntent, at = Dat
     labels: staticLabels(s.elements),
     text: s.visibleText,
     owner: ownerOf(s.foreground),
+    inCanvas: fields.some(
+      (f) => !!f.bounds && canvases.some((c) => c.bounds.every((v, i) => (i < 2 ? v <= f.bounds![i] : v >= f.bounds![i]))),
+    ),
   };
 }
 

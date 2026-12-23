@@ -179,3 +179,54 @@ it('a run stopped by the session budget does not clear a dead onboarding found e
   expect(r.session.notes).toHaveLength(2);
   expect(r.firstRun).toMatchObject({ outcome: 'blocked', required: true });
 });
+
+describe.each(PLATFORMS)('%s: a screen that can not be read after the submit', (_p, App) => {
+  it('is required, unless another app is known to be in front', async () => {
+    const blind = await go({ unreadable: {} }, App);
+    expect(blind.login).toMatchObject({ outcome: 'blocked', required: true, category: 'mcp_limitation' });
+    const sheet = await go({ unreadable: {}, ssoTab: true }, App);
+    expect(sheet.login).toMatchObject({ outcome: 'blocked', required: false });
+    expect(sheet.login?.reason).toMatch(/another app was in front/);
+  });
+});
+
+describe('a run handed back between two screens', () => {
+  const FIRST = { mode: 'until_home', pauseAfterMs: 50_000 } as const;
+  it('is unfinished until the next call goes on, and the login keeps its own result', async () => {
+    const app = new SeededApp({ loginMs: 15_000, onboardingPages: 20 });
+    const root = mkdtempSync(join(tmpdir(), 'swipium-fr-edges-'));
+    roots.push(root);
+    const sessions = new SessionStore();
+    const session = sessions.create(root);
+    session.appId = APP_ID;
+    session.driver = app;
+    session.inputValues.set('SWIPIUM_TEST_EMAIL', EMAIL);
+    session.inputValues.set('SWIPIUM_TEST_PASSWORD', PASSWORD);
+    const { value: a, elapsedMs } = await onFakeTime(() => runFirstRun(sessions, session, app, FIRST));
+    expect(a).toMatchObject({ state: 'ready', nextRecommendedTool: 'qa_first_run', loginOutcome: { outcome: 'pass' } });
+    expect(elapsedMs).toBeLessThan(50_000);
+    const last = () => session.notes.filter((n) => n.workflow === 'first_run').at(-1);
+    expect(last()).toMatchObject({ outcome: 'blocked', required: true });
+    let state: string = a.state;
+    for (let i = 0; i < 5 && state === 'ready'; i++)
+      state = (await onFakeTime(() => runFirstRun(sessions, session, app, FIRST))).value.state;
+    expect(state).toBe('completed');
+    expect(last()).toMatchObject({ outcome: 'pass' });
+    expect(app.submissions).toHaveLength(1);
+  });
+  it('never stops in the middle of a dead login or on a dead control', async () => {
+    for (const o of [{ login: 'dead' }, { start: 'onboarding', onboardingDead: true }] as SeededOptions[]) {
+      const app = new SeededApp(o);
+      const root = mkdtempSync(join(tmpdir(), 'swipium-fr-edges-'));
+      roots.push(root);
+      const sessions = new SessionStore();
+      const session = sessions.create(root);
+      session.appId = APP_ID;
+      session.inputValues.set('SWIPIUM_TEST_EMAIL', EMAIL);
+      session.inputValues.set('SWIPIUM_TEST_PASSWORD', PASSWORD);
+      const { value } = await onFakeTime(() => runFirstRun(sessions, session, app, { mode: 'until_home', pauseAfterMs: 1000 }));
+      expect(value.state).toBe('blocked');
+      expect(session.notes.at(-1)).toMatchObject({ outcome: 'blocked', required: true });
+    }
+  });
+});

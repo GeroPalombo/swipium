@@ -14,6 +14,7 @@ import { qaNeedsInput, NeedsInput, type NeedsInputPayload } from '../lib/needsIn
 import { blockedDeviceResult, getDriver } from '../session/attach.js';
 import { planFirstRun } from '../firstRun/firstRunPlanner.js';
 import { observeScreen, resolveFirstRunPolicy, runFirstRun, type FirstRunMode } from '../firstRun/firstRunRunner.js';
+import { maxWaitMs } from './jobs.js';
 import type { SessionStore } from '../session/store.js';
 
 function needsInputPayload(kind: string, reason: string): NeedsInputPayload {
@@ -121,6 +122,9 @@ export function registerFirstRun(server: McpServer, sessions: SessionStore): voi
         testDataPolicyPath,
         maxSteps,
         maxDurationMs,
+        // One call stays under the client's tool timeout, as every blocking wait does. An explicit
+        // maxDurationMs is the caller's own choice.
+        ...(maxDurationMs === undefined && until && until !== 'one_step' ? { pauseAfterMs: maxWaitMs() } : {}),
       });
 
       // Fix Group 5: fold first-run classifications into the durable app map (not just a detached

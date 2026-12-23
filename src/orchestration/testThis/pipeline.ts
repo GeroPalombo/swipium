@@ -14,7 +14,6 @@ import { androidTargetAvd } from '../../session/attach.js';
 import { runSmoke } from '../../services/smoke.js';
 import { linkExploreStep, runExplore } from '../../explore/runner.js';
 import { runFirstRun, resolveFirstRunPolicy, observeScreen, type LoginOutcome } from '../../firstRun/firstRunRunner.js';
-import { isAbortError } from '../../lib/abortScope.js';
 import { isRequiredNotPassed, latestAttempts } from '../../report/export.js';
 import { planFirstRun } from '../../firstRun/firstRunPlanner.js';
 import type { AppMapPatch, ScreenPurpose } from '../../firstRun/types.js';
@@ -404,6 +403,7 @@ export async function runExecutePipeline(sessions: SessionStore, session: Sessio
     //      stands, and the optional credentials question is still surfaced). ----
     if ((smoke.baseline.launch as { outcome?: string } | undefined)?.outcome !== 'fail') {
       const notesBefore = session.notes.length;
+      const loginBefore = session.auth.loginPerformedAt;
       try {
         // Fix Group 5: trigger first-run from the ACTUAL first runtime screen, not only the static
         // auth signal. Classify the current screen read-only; if it is auth/onboarding/paywall/
@@ -449,13 +449,16 @@ export async function runExecutePipeline(sessions: SessionStore, session: Sessio
       } catch (e) {
         log('warn', 'test_this first-run autonomy failed', { jobId: job.jobId, err: String(e) });
         // A first run that broke is a result too: without it the report would only show the launch.
-        if (!isAbortError(e, signal) && !session.notes.slice(notesBefore).some((n) => n.origin === 'first_run'))
+        // Once a password was typed the login is unproven, so the gate must not pass on it.
+        const typed = session.auth.loginPerformedAt !== loginBefore;
+        if (!signal?.aborted && !session.notes.slice(notesBefore).some((n) => n.origin === 'first_run'))
           sessions.addNote(session, {
             at: Date.now(),
             workflow: 'first_run',
             origin: 'first_run',
             outcome: 'blocked',
-            reason: `first run could not start: ${String((e as Error)?.message ?? e).slice(0, 200)}`,
+            required: typed,
+            reason: `first run ${typed ? 'broke after the login was filled in' : 'could not start'}: ${String((e as Error)?.message ?? e).slice(0, 200)}`,
           });
       }
     }

@@ -201,6 +201,92 @@ describe('broken login: never SHIP, and the gate fails', () => {
   });
 });
 
+describe('a submitted login nobody could confirm: CAUTION, the gate fails, and the app is not blamed', () => {
+  it.each(GOALS)('the screen never goes idle after the submit: %s', async (goal) => {
+    for (const login of ['ok', 'spinner_page'] as const) {
+      const r = await run(goal, { login, unreadable: {} });
+      expect(r.risk).toBe('caution');
+      expect(r.gate.blocked).toContain('login: REQUIRED_FLOW_NOT_PASSED');
+      const note = r.outcome('login') as TestNote;
+      expect(note).toMatchObject({ outcome: 'blocked', required: true, category: 'mcp_limitation' });
+      expect(note.reason).toMatch(/could not read the screen after submitting/);
+      expect(note.recommendedSetup).toMatch(/SWIPIUM_ANDROID_DUMPER=agent/);
+      expect(r.app.submissions.filter((s) => s.kind === 'login')).toHaveLength(1);
+      expect(r.elapsedMs).toBeLessThan(150_000);
+    }
+  });
+
+  it.each(GOALS)('a slow device that reads the home in the end passes: %s', async (goal) => {
+    const r = await run(goal, { unreadable: { ms: 17_000 } });
+    expect(r.outcome('login')?.outcome).toBe('pass');
+    expect(r.gate.block, r.gate.reason).toBe(false);
+  });
+
+  it.each([
+    ['the web page of the form goes blank', { webForm: true }],
+    ['the tap on the button gets no answer', { submitTapFails: true }],
+    ['a message whose only button does nothing', { failDialog: { text: 'Hmm, that is odd.' }, dialogStuck: true }],
+  ] as Array<[string, SeededOptions]>)('%s', async (_n, o) => {
+    const r = await run('smoke', o);
+    expect(r.risk).toBe('caution');
+    expect(r.gate.blocked).toContain('login: REQUIRED_FLOW_NOT_PASSED');
+  });
+
+  // Every place the run can break once the button was pressed: none may turn into a pass.
+  it.each([
+    ['the timeline can not be written', 'addStep'],
+    ['the evidence can not be saved', 'saveArtifact'],
+    ['the result can not be written', 'addNote'],
+  ] as const)('the first run breaks: %s', async (_n, method) => {
+    for (const name of ['Error', 'AbortError']) {
+      for (const goal of ['smoke', 'test_login'] as const) {
+        const real = SessionStore.prototype[method] as (...a: unknown[]) => unknown;
+        let failed = 0;
+        const spy = vi.spyOn(SessionStore.prototype, method as never).mockImplementation(function (this: unknown, ...a: unknown[]) {
+          const inFirstRun = method !== 'addNote' || (a[1] as TestNote).origin === 'first_run';
+          if (app.submissions.length && inFirstRun && failed < 2) {
+            failed++;
+            throw Object.assign(new Error('disk or device went away'), { name });
+          }
+          return real.apply(this, a);
+        } as never);
+        try {
+          const r = await run(goal, { login: 'dead' });
+          expect(failed).toBeGreaterThan(0);
+          expect(r.risk).not.toBe('ship');
+          expect(r.gate.block, `${method} ${name} ${goal}`).toBe(true);
+        } finally {
+          spy.mockRestore();
+        }
+      }
+    }
+  });
+});
+
+describe('onboarding length', () => {
+  it.each([
+    ['25 pages', { onboardingPages: 25 }],
+    ['pages that differ only in a long sentence', { onboardingPages: 8, longTips: true }],
+  ] as Array<[string, SeededOptions]>)('%s after the login pass the gate', async (_n, o) => {
+    const r = await run('smoke', o);
+    expect(r.outcome('first_run')?.outcome, r.outcome('first_run')?.reason).toBe('pass');
+    expect(r.gate.block).toBe(false);
+  });
+  it.each([2, 3, 7])('a carousel of %i pages that goes round is stopped, and the gate fails', async (carousel) => {
+    const r = await run('smoke', { start: 'onboarding', carousel });
+    expect(r.outcome('first_run')).toMatchObject({ outcome: 'blocked', required: true });
+    expect(r.outcome('first_run')?.reason).toMatch(/the same screens keep coming back/);
+    expect(r.session.steps!.filter((s) => s.source === 'first_run').length).toBeLessThan(carousel + 5);
+    expect(r.gate.block).toBe(true);
+  });
+});
+
+it('a stuck login says that the credentials may have been rejected', async () => {
+  const r = await run('test_login', { login: 'dead' });
+  expect(r.outcome('login')?.reason).toMatch(/may have rejected the test credentials/);
+  expect(toJUnit(r.report, r.gate)).toMatch(/<failure message="[^"]*may have rejected the test credentials/);
+});
+
 describe('things a tester has to sort out: CAUTION, the gate passes', () => {
   it.each([
     ['OTP', { login: 'otp' }],

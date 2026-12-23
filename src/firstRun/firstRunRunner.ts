@@ -15,6 +15,7 @@ import { isForegroundOf } from '../lib/launchWait.js';
 import { CancelledError, currentSignal, isAbortError, sleepOrCancel, throwIfCancelled } from '../lib/abortScope.js';
 import { makeRedactor, redactXmlText } from '../lib/redact.js';
 import { imageDiff } from '../lib/image.js';
+import { decodePng } from '../lib/png.js';
 import { checkHealth } from '../oracle/health.js';
 import { isRequiredNotPassed, latestAttempts } from '../report/export.js';
 import { recordHealthFindings } from '../oracle/record.js';
@@ -63,6 +64,9 @@ export interface FirstRunOptions {
   testDataPolicyPath?: string;
   maxSteps?: number;
   maxDurationMs?: number;
+  /** Stop at the next new screen once this much time is gone, with state "ready" so that the caller
+   *  goes on in another call (never in the middle of a form). */
+  pauseAfterMs?: number;
   /** Deterministic generation for tests. */
   timestamp?: number;
   /** Durable app map (Vision Gap Fix 2). Supplies static screen candidates so each runtime screen is
@@ -127,14 +131,21 @@ export interface LoginOutcome {
 /** How long a submitted login may take to leave the form. */
 export const LOGIN_WAIT_MS = 20_000;
 const LOGIN_POLL_MS = 400;
+/** The last look of the wait still gets this long to read the screen. */
+const MIN_DUMP_MS = 3000;
 /** Steps an until_gate / until_home run may act on. A login plus a long onboarding fits. */
-const DEFAULT_MAX_STEPS = 15;
+const DEFAULT_MAX_STEPS = 30;
+/** This many steps in a row that only show screens seen before: a carousel going round. */
+const MAX_SEEN_AGAIN = 4;
 /** An unknown screen gets another look: it may still be drawing. After a login the app often shows a
  *  splash first, so it gets a few. */
 const SECOND_LOOK_MS = 2000;
 const LOOKS_AFTER_LOGIN = 3;
 /** A filled form may enable its button only after an async check. */
 const ENABLE_WAIT_MS = 5000;
+/** What one more step may take: a form with its login wait, or a tap. */
+const FORM_STEP_MS = 35_000;
+const TAP_STEP_MS = 8000;
 
 const GATE_PURPOSES: ReadonlySet<ScreenPurpose> = new Set(['paywall', 'otp_or_email_verification', 'permissions_prompt']);
 const TERMINAL_PURPOSES: ReadonlySet<ScreenPurpose> = new Set(['home', 'feature', 'settings']);
@@ -156,6 +167,21 @@ export interface Observation {
   dumpFailed?: boolean;
 }
 
+/** Pixels kept of each screen to tell pages with the same tree apart. */
+const SAMPLE_W = 48;
+const SAMPLE_H = 96;
+function samePixels(a?: Uint8Array, b?: Uint8Array): boolean {
+  if (!a || !b) return true;
+  let changed = 0;
+  for (let i = 0; i < a.length; i += 3) if ([0, 1, 2].some((c) => Math.abs(a[i + c] - b[i + c]) > 32)) changed++;
+  return changed / (a.length / 3) <= 0.02;
+}
+/** Which screen this is. The signature leaves long sentences out, and two onboarding pages may
+ *  differ only in one; clocks and percentages don't make a new screen. */
+function screenKey(o: Observation): string {
+  return `${o.screenSignature}|${o.visibleText.replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, '#:#').replace(/\d+(?:[.,]\d+)?\s?%/g, '#%')}`;
+}
+
 const LAUNCHER_RE = /launcher|trebuchet|springboard/i;
 /** System permission dialogs run in their own package on top of the app. */
 const PERMISSION_UI_RE = /permissioncontroller|packageinstaller/i;
@@ -167,7 +193,7 @@ export async function observeScreen(
   sessions: SessionStore,
   session: Session,
   driver: Driver,
-  opts: { screenshot?: boolean } = {},
+  opts: { screenshot?: boolean; dumpTimeoutMs?: number } = {},
 ): Promise<Observation> {
   const foreground = await driver.foregroundOwner().catch(() => 'unknown');
   let xml = '';
@@ -176,7 +202,7 @@ export async function observeScreen(
   let nodes: RawNode[] | undefined;
   let dumpFailed = false;
   try {
-    xml = await driver.dumpXml();
+    xml = await driver.dumpXml(opts.dumpTimeoutMs ? { timeoutMs: opts.dumpTimeoutMs } : undefined);
     const parsed = parseSnapshot(xml);
     elements = parsed.elements;
     nodes = parsed.allNodes;
@@ -270,18 +296,22 @@ export async function runFirstRun(
   const platform = driver.kind === 'wda' || driver.kind === 'simulator' ? 'ios' : 'android';
 
   const maxSteps = opts.maxSteps ?? (opts.mode === 'one_step' ? 1 : DEFAULT_MAX_STEPS);
-  const deadline = Date.now() + (opts.maxDurationMs ?? 4 * 60_000);
+  const startedAt = Date.now();
+  const deadline = startedAt + (opts.maxDurationMs ?? 4 * 60_000);
   const progress = (t: string) => ctx.onProgress?.(t);
   const signal = ctx.signal ?? currentSignal();
 
+  const notesBefore = session.notes.length;
   const steps: FirstRunStepRecord[] = [];
   const mapUpdates: AppMapPatch[] = [];
   const evidenceUris: string[] = [];
   const genCache = new Map<string, string>();
   const generatedVariables: FirstRunResult['generatedVariables'] = [];
   let fromSignature: string | undefined;
-  let lastSignature: string | undefined;
+  let lastKey: string | undefined;
   let lastShot: string | undefined;
+  const seenScreens: Array<{ key: string; pixels?: Uint8Array }> = [];
+  let seenAgain = 0;
   let sameSignatureCount = 0;
   let result: Partial<FirstRunResult> = {};
   let finalState: FirstRunPlan['state'] = 'blocked';
@@ -295,9 +325,9 @@ export async function runFirstRun(
   let refusedUnsafe = false;
   let alertCloses = 0;
 
-  const observe = async (screenshot = true) => {
+  const observe = async (screenshot = true, dumpTimeoutMs?: number) => {
     throwIfCancelled(signal);
-    const o = await observeScreen(sessions, session, driver, { screenshot });
+    const o = await observeScreen(sessions, session, driver, { screenshot, dumpTimeoutMs });
     throwIfCancelled(signal); // a cancelled dump reads as an empty screen
     return o;
   };
@@ -310,6 +340,22 @@ export async function runFirstRun(
       return d.comparable && d.ratio > 0.02;
     } catch {
       return false;
+    }
+  };
+  const samplePixels = (uri?: string): Uint8Array | undefined => {
+    const path = uri ? sessions.findArtifact(uri)?.rec.path : undefined;
+    if (!path) return undefined;
+    try {
+      const img = decodePng(readFileSync(path));
+      const out = new Uint8Array(SAMPLE_W * SAMPLE_H * 3);
+      for (let y = 0, k = 0; y < SAMPLE_H; y++)
+        for (let x = 0; x < SAMPLE_W; x++)
+          for (let c = 0; c < 3; c++)
+            out[k++] =
+              img.data[(Math.floor((y * img.height) / SAMPLE_H) * img.width + Math.floor((x * img.width) / SAMPLE_W)) * img.channels + c];
+      return out;
+    } catch {
+      return undefined;
     }
   };
   // Typed values (the email too, which is not a session secret) never reach a note, step or dump.
@@ -438,6 +484,7 @@ export async function runFirstRun(
   let pending = false; // ... and we have not seen the app leave that form yet
   let loginOutcome: LoginOutcome | undefined;
   let extraLooks = 0;
+  let ackedText: string | undefined; // the last message closed with its only button
   let gone = false; // the last look found the app closed
 
   const addStep = (action: string, target: string, result: StepResult, startedAt: number, obs: Observation) => {
@@ -464,18 +511,30 @@ export async function runFirstRun(
 
   const workflowOf = (sub: AuthSubmission): LoginOutcome['workflow'] => (sub.intent === 'login' ? 'login' : 'create_account');
   const formName = (sub: AuthSubmission) => (sub.intent === 'login' ? 'login' : 'sign-up');
-  const loginBlocked = (sub: AuthSubmission, required: boolean, reason: string, recommendedSetup: string) => {
+  const loginBlocked = (sub: AuthSubmission, required: boolean, reason: string, recommendedSetup: string, category?: TestCategory) => {
     loginOutcome = {
       workflow: workflowOf(sub),
       outcome: 'blocked',
       required,
       reason: scrub(reason),
-      ...(required ? {} : { category: 'missing_test_data' as const }),
+      ...(category || !required ? { category: category ?? ('missing_test_data' as const) } : {}),
       recommendedSetup,
     };
     stop('blocked', reason, { outcome: 'blocked', required, category: loginOutcome.category, recommendedSetup });
   };
   const rejectedSetup = 'Check that SWIPIUM_TEST_EMAIL / SWIPIUM_TEST_PASSWORD are a valid account of this environment, then re-run.';
+  // A refusal is recognised by its English words only, so a stuck login may be one Swipium can't read.
+  const maybeRejected = (sub: AuthSubmission) =>
+    sub.intent === 'login'
+      ? '; the app may have rejected the test credentials with a message Swipium does not recognise (it only knows English ones)'
+      : '';
+  const unreadableReason = (sub: AuthSubmission) =>
+    `could not read the screen after submitting the ${formName(sub)} form, so whether it worked is not known`;
+  const unreadableSetup = () =>
+    'This says nothing about the app yet: look at the device or the screenshot. ' +
+    (platform === 'ios'
+      ? 'Check that WebDriverAgent still answers (qa_wda), then re-run.'
+      : 'A screen that never stops moving (a spinner, a looping animation) stops uiautomator from reading it: set SWIPIUM_ANDROID_DUMPER=agent in the server env, which reads such screens, then re-run.');
   const stuckSetup = (sub: AuthSubmission) =>
     `Submit the ${formName(sub)} form by hand with the same data: if it works, check the network and backend of this device; if not, fix the form.`;
 
@@ -502,20 +561,17 @@ export async function runFirstRun(
     const until = Math.min(sub.at + LOGIN_WAIT_MS, deadline);
     let rejected = 0;
     let away = 0;
-    let unreadable = 0;
     while (Date.now() < until) {
       await sleepOrCancel(LOGIN_POLL_MS, signal);
-      const o = await observe(false);
+      const o = await observe(false, Math.max(MIN_DUMP_MS, until - Date.now()));
       if (o.alert) return;
       if (await appGone(o)) {
         if (++away >= 2) return;
         continue;
       }
-      if (o.dumpFailed) {
-        if (++unreadable >= 3) return;
-        continue;
-      }
       if (movedAway(o)) return;
+      // An endless spinner and a slow device look the same from here: both get the whole wait.
+      if (o.dumpFailed) continue;
       const refused = showsRejection(o.visibleText, sub);
       if (refused) sub.rejected = true;
       if (stillOnForm(o, sub)) {
@@ -534,7 +590,7 @@ export async function runFirstRun(
     intent: AuthIntent,
     obs: Observation,
     rec: FirstRunStepRecord,
-  ): Promise<'submitted' | 'no_submit' | 'disabled' | 'not_typed' | 'left'> => {
+  ): Promise<'submitted' | 'no_submit' | 'disabled' | 'not_typed' | 'left' | 'unconfirmed'> => {
     let screen: Observation = obs;
     const fields = requiredInputsFor(obs.elements);
     const look = async () => {
@@ -620,9 +676,9 @@ export async function runFirstRun(
     );
     rec.actions.push({ type: 'tap', label: scrub(label ?? ''), outcome });
     if (outcome !== 'done') {
+      // The tap may have landed before the device stopped answering.
       addStep('tap', `submit with "${label ?? 'the form button'}"`, 'failed', t0, obs);
-      submission = undefined;
-      return 'not_typed';
+      return 'unconfirmed';
     }
     sent.push(submission);
     pending = true;
@@ -654,7 +710,17 @@ export async function runFirstRun(
     }
     if (stuck) {
       const how = hasBusyIndicator(o) ? ' and a loading indicator is still showing' : '';
-      loginBlocked(sub, true, `still on the ${formName(sub)} screen ${waited} s after submitting it once${how}`, stuckSetup(sub));
+      loginBlocked(
+        sub,
+        true,
+        `still on the ${formName(sub)} screen ${waited} s after submitting it once${how}${maybeRejected(sub)}`,
+        stuckSetup(sub),
+      );
+      return true;
+    }
+    if (o.dumpFailed || (isUnreadableCanvas(o) && sub.inCanvas)) {
+      if (sub.rejected) loginBlocked(sub, false, `the app rejected the ${formName(sub)} data`, rejectedSetup);
+      else loginBlocked(sub, true, unreadableReason(sub), unreadableSetup(), 'mcp_limitation');
       return true;
     }
     if (isUnreadableCanvas(o)) {
@@ -667,7 +733,7 @@ export async function runFirstRun(
       return true;
     }
     if (isFailureMessage(o, sub)) {
-      loginBlocked(sub, true, `the app showed an error after the ${formName(sub)} was submitted`, stuckSetup(sub));
+      loginBlocked(sub, true, `the app showed an error after the ${formName(sub)} was submitted${maybeRejected(sub)}`, stuckSetup(sub));
       return true;
     }
     pending = false;
@@ -705,7 +771,19 @@ export async function runFirstRun(
         `the app asked for a one-time code after the ${formName(sub)}`,
         'Use an account without a verification step, or provide the code.',
       );
-    if (o.dumpFailed || isUnreadableCanvas(o) || messageAck(o))
+    if (o.dumpFailed || (isUnreadableCanvas(o) && sub.inCanvas))
+      return {
+        ...base,
+        outcome: 'blocked',
+        required: true,
+        category: 'mcp_limitation',
+        reason: unreadableReason(sub),
+        recommendedSetup: unreadableSetup(),
+      };
+    // The same message is back after its button was pressed: that button does nothing.
+    if (messageAck(o) && ackedText === o.visibleText)
+      return blocked(true, `a message stays over the app after the ${formName(sub)}, and its button does not close it`, stuckSetup(sub));
+    if (isUnreadableCanvas(o) || messageAck(o))
       return {
         ...base,
         outcome: 'blocked',
@@ -726,7 +804,7 @@ export async function runFirstRun(
           ? { ...base, outcome: 'pass', required: false, reason: 'the sign-up form was accepted' }
           : undefined;
       if (purpose !== 'credential_setup' && isSignInAgain(o, sent))
-        return blocked(true, 'back on a sign-in screen after submitting the login', stuckSetup(sub));
+        return blocked(true, `back on a sign-in screen after submitting the login${maybeRejected(sub)}`, stuckSetup(sub));
     }
     return {
       ...base,
@@ -842,6 +920,7 @@ export async function runFirstRun(
       const ack = submission && !submission.rejected && !showsRejection(obs.visibleText, submission) ? messageAck(obs) : undefined;
       if (submission && ack?.bounds && opts.mode !== 'one_step' && alertCloses < 3) {
         alertCloses++;
+        ackedText = obs.visibleText;
         const b = ack.bounds;
         sessions.addWorkaround(
           session,
@@ -872,7 +951,13 @@ export async function runFirstRun(
             category: 'missing_test_data',
           });
         else if (submission.rejected) loginBlocked(submission, false, 'the app rejected the login data', rejectedSetup);
-        else loginBlocked(submission, true, 'back on the login screen after submitting it once', stuckSetup(submission));
+        else
+          loginBlocked(
+            submission,
+            true,
+            `back on the login screen after submitting it once${maybeRejected(submission)}`,
+            stuckSetup(submission),
+          );
         return;
       }
 
@@ -880,7 +965,12 @@ export async function runFirstRun(
       if (submission?.secure && submission.intent === 'login' && AUTH_PURPOSES_RUNTIME.has(purpose)) {
         steps.push({ ...stepRec, state: 'blocked' });
         if (isSignInAgain(obs, sent))
-          loginBlocked(submission, true, 'back on a sign-in screen after submitting the login', stuckSetup(submission));
+          loginBlocked(
+            submission,
+            true,
+            `back on a sign-in screen after submitting the login${maybeRejected(submission)}`,
+            stuckSetup(submission),
+          );
         else
           stop('blocked', 'a screen with sign-in words or an email field came after the login; nothing was typed there', {
             outcome: 'blocked',
@@ -947,24 +1037,46 @@ export async function runFirstRun(
 
       // Progress detection: did the last actions change the screen?
       // Pages that only change a picture have the same tree: then the pixels decide.
-      sameSignatureCount =
-        lastSignature === obs.screenSignature && !pictureChanged(lastShot, obs.screenshotUri) ? sameSignatureCount + 1 : 0;
-      lastSignature = obs.screenSignature;
+      const key = screenKey(obs);
+      sameSignatureCount = lastKey === key && !pictureChanged(lastShot, obs.screenshotUri) ? sameSignatureCount + 1 : 0;
+      lastKey = key;
+      const pixels = samplePixels(obs.screenshotUri);
+      const isNew = !seenScreens.some((x) => x.key === key && samePixels(x.pixels, pixels));
+      if (isNew) seenScreens.push({ key, pixels });
+      seenAgain = isNew ? 0 : seenAgain + 1;
       lastShot = obs.screenshotUri;
       fromSignature = obs.screenSignature;
-      if (sameSignatureCount >= 3) {
+      const goingRound = seenAgain >= MAX_SEEN_AGAIN;
+      if (sameSignatureCount >= 3 || goingRound) {
         steps.push(stepRec);
-        if (lastStep !== undefined) sessions.updateStep(session, lastStep, { result: 'no_change' });
+        if (!goingRound && lastStep !== undefined) sessions.updateStep(session, lastStep, { result: 'no_change' });
         // "What's your name?" or "Pick your goals" with the button greyed out: it waits for an answer
         // Swipium doesn't have. That is missing data, not a dead control.
         if (requiredInputsFor(obs.elements).length || plan.actions.some((x) => isDisabled(obs, x))) {
           stop('blocked', 'the screen waits for an answer before it moves on', { outcome: 'blocked', category: 'missing_test_data' });
           return;
         }
-        stop('blocked', 'repeated no-change actions', {
+        stop('blocked', goingRound ? 'the same screens keep coming back' : 'repeated no-change actions', {
           outcome: 'blocked',
           required: true,
-          recommendedSetup: 'Tap the same control by hand: if nothing happens, it is dead; fix it and re-run.',
+          recommendedSetup: goingRound
+            ? 'Tap through these screens by hand: if they never end, fix the control that should leave them, then re-run.'
+            : 'Tap the same control by hand: if nothing happens, it is dead; fix it and re-run.',
+        });
+        return;
+      }
+
+      // Long runs are handed back between two screens. Not while a screen repeats (the verdict on it is
+      // a few taps away), nor in the middle of a sign-up whose generated password only this run knows.
+      const fillsForm = plan.actions.some((x) => x.type === 'type');
+      const needMs = fillsForm ? FORM_STEP_MS : TAP_STEP_MS;
+      if (opts.pauseAfterMs && acted && isNew && !(fillsForm && genCache.size) && Date.now() - startedAt + needMs > opts.pauseAfterMs) {
+        steps.push(stepRec);
+        nextRecommendedTool = 'qa_first_run';
+        stop('ready', 'paused to keep this call short; not finished yet: call qa_first_run again with the same arguments to go on', {
+          outcome: 'blocked',
+          required: true,
+          recommendedSetup: `Call qa_first_run { mode:"continue", until:"${opts.mode}" } again until it no longer returns state "ready".`,
         });
         return;
       }
@@ -980,6 +1092,16 @@ export async function runFirstRun(
         if (how === 'disabled') {
           const sub = captureSubmission(obs, signUp ? 'create_account' : 'login');
           loginBlocked(sub, true, `the ${formName(sub)} button stayed disabled with the form filled in`, stuckSetup(sub));
+          return;
+        }
+        if (how === 'unconfirmed' && submission) {
+          loginBlocked(
+            submission,
+            true,
+            `the device did not confirm the tap on the ${formName(submission)} button, so whether it was sent is not known`,
+            'Check the device connection, then re-run.',
+            'mcp_limitation',
+          );
           return;
         }
         if (how === 'no_submit' || how === 'not_typed') {
@@ -1033,14 +1155,19 @@ export async function runFirstRun(
     if (o.screenshotUri) return (evidence = { artifactUris: [o.screenshotUri] });
     const checkpointSkipped = o.screenshotWithheld ?? 'no screenshot could be taken';
     if (!o.xml || session.sensitive) return (evidence = { checkpointSkipped });
-    const uri = sessions.saveArtifact(
-      session,
-      'dump',
-      `firstrun-${Date.now()}.xml`,
-      redactXmlText(o.xml, redactor()),
-      'application/xml',
-      `first-run UI tree (${checkpointSkipped})`,
-    );
+    let uri: string;
+    try {
+      uri = sessions.saveArtifact(
+        session,
+        'dump',
+        `firstrun-${Date.now()}.xml`,
+        redactXmlText(o.xml, redactor()),
+        'application/xml',
+        `first-run UI tree (${checkpointSkipped})`,
+      );
+    } catch {
+      return (evidence = { checkpointSkipped }); // the result matters more than its evidence
+    }
     evidenceUris.push(uri);
     return (evidence = { artifactUris: [uri], checkpointSkipped });
   };
@@ -1080,7 +1207,8 @@ export async function runFirstRun(
       });
     if (loginOutcome) addResult({ ...(loginOutcome as LoginOutcome) });
   } catch (e) {
-    if (isAbortError(e, signal)) {
+    // Only a real cancellation: a transport that aborted its own request is a broken run.
+    if (signal?.aborted || currentSignal()?.aborted) {
       // Cancelled work is not a verdict: no result note.
       stop('blocked', 'cancelled');
       loginOutcome = undefined;
@@ -1089,6 +1217,15 @@ export async function runFirstRun(
       const required = !!submission;
       stop('blocked', `first run stopped on an error: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
       addResult({ workflow: 'first_run', outcome: 'blocked', required, reason: stoppedReason });
+      if (submission && !session.notes.slice(notesBefore).some((n) => n.origin === 'first_run' && n.workflow === workflowOf(submission!)))
+        addResult({
+          workflow: workflowOf(submission),
+          outcome: 'blocked',
+          required,
+          category: 'mcp_limitation',
+          reason: `the run broke after the ${formName(submission)} was submitted, so whether it worked is not known`,
+          recommendedSetup: 'Check the device connection, then re-run.',
+        });
       throw e;
     }
   }
@@ -1096,15 +1233,19 @@ export async function runFirstRun(
   // Persist the app-map patches as a forward-compatible artifact (the app map consumes these).
   let mapArtifactUri: string | undefined;
   if (mapUpdates.length) {
-    mapArtifactUri = sessions.saveArtifact(
-      session,
-      'app_map',
-      `first-run-map-${Date.now()}.json`,
-      JSON.stringify({ schema: 'swipium.app_map_patch.v1', appId: session.appId ?? null, platform, patches: mapUpdates }, null, 2),
-      'application/json',
-      'first-run app-map classifications',
-    );
-    evidenceUris.push(mapArtifactUri);
+    try {
+      mapArtifactUri = sessions.saveArtifact(
+        session,
+        'app_map',
+        `first-run-map-${Date.now()}.json`,
+        JSON.stringify({ schema: 'swipium.app_map_patch.v1', appId: session.appId ?? null, platform, patches: mapUpdates }, null, 2),
+        'application/json',
+        'first-run app-map classifications',
+      );
+      evidenceUris.push(mapArtifactUri);
+    } catch {
+      /* the verdict is already recorded */
+    }
   }
 
   const accountOutcome: FirstRunResult['accountOutcome'] = refusedUnsafe

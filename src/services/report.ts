@@ -234,8 +234,15 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
   const evidenceTaxonomy = evidenceTaxonomyForNotes(notes);
 
   const a = session.auth;
+  const loginNote = latestAttempts(notes).find(
+    (n) => n.origin === 'first_run' && (n.workflow === 'login' || n.workflow === 'create_account'),
+  );
   const authState = a.loginPerformed
-    ? 'login_performed'
+    ? loginNote?.outcome === 'pass'
+      ? 'login_performed'
+      : loginNote
+        ? 'login_not_passed (a password was typed; see the login outcome)'
+        : 'login_not_checked (a password was typed, Swipium did not check the result)'
     : a.authedAtStart === true && !a.loginScreenSeen
       ? 'logged_in_at_start (persisted session, login skipped)'
       : a.loginScreenSeen
@@ -817,7 +824,7 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
     coverage,
     appVerdict,
     coverageVerdict,
-    ...(countsAsNotTested ? {} : { scope: reportScope(gated, ex?.summary.screensVisited ?? 0) }),
+    ...(countsAsNotTested ? {} : { scope: reportScope(gated, ex?.summary.screensVisited ?? 0, a.loginPerformed === true) }),
     toolVerdict,
     automationBackend,
     readiness,
