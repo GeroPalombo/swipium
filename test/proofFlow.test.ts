@@ -454,13 +454,13 @@ describe('fix check on Android', () => {
     const call = { sessionId: id, variables: vars, proofId: b.proofId, prove: 'after' };
     const ask = structured(await h.call('qa_flow_run', call));
     const from = app.launches;
-    let jobId: string | undefined;
+    const job: { id?: string } = {};
     app.onDump = () => {
-      if (app.launches === from + 2 && jobId) h.sessions.cancelJob(h.sessions.get(id)!, jobId);
+      if (app.launches === from + 2 && job.id) h.sessions.cancelJob(h.sessions.get(id)!, job.id);
     };
     const s = structured(await h.call('qa_flow_run', { ...call, consentId: ask.consentId, approve: true }));
-    jobId = s.jobId as string;
-    expect((await wait(jobId)).status).toBe('cancelled');
+    job.id = s.jobId as string;
+    expect((await wait(job.id)).status).toBe('cancelled');
     app.onDump = undefined;
     const saved = () => JSON.parse(readFileSync(join(root, '.swipium', 'proofs', `${b.proofId}.json`), 'utf8'));
     await vi.waitFor(() => expect(saved().runs).toHaveLength(2));
