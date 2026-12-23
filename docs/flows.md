@@ -1,8 +1,8 @@
 # Flows
 
-A flow is a replayable YAML script of steps under `.swipium/flows/`. Flows are the Flow V2 format: selector-bound input, visual steps, device-relative gestures, waits, setup and teardown, and a `structured`, `visual`, or `auto` mode. This page covers the file format, waiting, batching steps with an inline flow, variables, starter templates, compiling and repairing, and the CI policy. The tools themselves (`qa_flow_check`, `qa_flow_run`, `qa_flow_compile`, `qa_flow_repair`, `qa_smoke`) are in the [Tool Reference](tools.md#flows).
+A flow is a replayable YAML script of steps under `.swipium/flows/`. Flows are the Flow V2 format: selector-bound input, visual steps, device-relative gestures, waits, setup and teardown, and a `structured`, `visual`, or `auto` mode. This page covers the file format, waiting, batching steps with an inline flow, variables, starter templates, compiling and repairing, [checking a fix](#fix-check), and the CI policy. The tools themselves (`qa_flow_check`, `qa_flow_run`, `qa_flow_compile`, `qa_flow_repair`, `qa_smoke`) are in the [Tool Reference](tools.md#flows).
 
-**Contents**: [Example](#example) · [File format](#file-format) · [Step reference](#step-reference) · [Waiting for targets](#waiting-for-targets) · [Batching steps](#batching-steps) · [Variables](#variables) · [Starter templates](#starter-templates) · [Compile and repair](#compile-and-repair) · [POM suites](#pom-suites) · [CI policy](#ci-policy)
+**Contents**: [Example](#example) · [File format](#file-format) · [Step reference](#step-reference) · [Waiting for targets](#waiting-for-targets) · [Batching steps](#batching-steps) · [Variables](#variables) · [Starter templates](#starter-templates) · [Compile and repair](#compile-and-repair) · [POM suites](#pom-suites) · [Fix check](#fix-check) · [CI policy](#ci-policy)
 
 ## Example
 
@@ -134,7 +134,7 @@ A failure returns the failed step, a screenshot, and the `failureCode`, like any
 
 1. **Explicit variables**: `qa_flow_run {variables:{…}}` (or `qa_smoke {variables}`).
 2. **Stored session inputs**: values supplied through a needs-input answer (`qa_continue_from_blocker`) or first-run credentials. Values are never echoed; only their names are listed in `notes`.
-3. **The server environment, for `SWIPIUM_*` names only.** An empty value counts as unset, so the flow is blocked with `MISSING_TEST_DATA` ("Variables not available") instead of typing an empty string. Any other environment variable is never read, because a flow file can come from an untrusted repository. The step fails with `MISSING_FIXTURE` and a message such as `Variables not available: HOME (flows only read SWIPIUM_* environment variables; pass it via qa_flow_run { variables } or rename it SWIPIUM_HOME)`.
+3. **The server environment, for `SWIPIUM_*` names only.** An empty value counts as unset, so nothing empty is typed. Any other environment variable is never read, because a flow file can come from an untrusted repository. A step whose variable is missing fails with `MISSING_FIXTURE` and a message such as `Variables not available: HOME (flows only read SWIPIUM_* environment variables; pass it via qa_flow_run { variables } or rename it SWIPIUM_HOME)`.
 
 A missing variable is not locator drift, so the failure does not point at `qa_flow_repair`.
 
@@ -222,7 +222,7 @@ steps:
 | `passes_now` | `after` passed 3 of 3, but the fix is not shown: no `before`, a `before` that didn't fail 2 of 2 the same way, the same version, a version that can't be read, or another kind of device. The reason says which. |
 | `not_fixed` | `after` still fails the same way, or it fails and there is no clear `before` failure to compare it with. |
 | `different_failure` | `after` fails in another way, or `before` passed and `after` fails. |
-| `flaky` | Runs of one version disagree. Repeating `after` on the same build until it passes is also `flaky`. |
+| `flaky` | Runs of one version disagree ([repeated and cancelled runs](#repeated-and-cancelled-runs) included). |
 | `inconclusive` | The flow could not judge the app: a locator, the starting screen, a missing variable, the device, or the budget. |
 
 ### Rules for the flow
@@ -235,7 +235,17 @@ steps:
 
 ### Reset
 
-`reset` applies before every repetition. `none` (default) only relaunches the app. `clear_data` deletes the app's data: `pm clear` on Android, uninstall and install of the same `.app` on a simulator. Swipium copies and checks the `.app` before it uninstalls anything. The iOS Keychain can survive a reinstall; if the app then opens already logged in, the run is `inconclusive`, and logging out in `teardown` solves it. On a React Native debug build, `clear_data` needs this project's Metro serving and the app open and connected to it, because the app downloads its code again after the wipe. It is refused for Expo development builds, which would open the dev launcher instead of the app: use `reset:"none"` there and log out in `teardown`. The saved flow and `reset` cannot change later. It is also refused (`UNSAFE_ACTION_REFUSED`) when the installed app can't be read, and for iOS system apps.
+`reset` applies before every repetition and can't change after the first run.
+
+- **`none`** (default) only relaunches the app. If the flow logs in and the app remembers it, the next repetition doesn't start on the login screen and the check is `inconclusive`: log out in `teardown`, or use `clear_data`.
+- **`clear_data`** deletes the app's data: `pm clear` on Android, uninstall and reinstall of the same `.app` on a simulator. Swipium copies and checks the `.app` before it uninstalls anything.
+
+Limits of `clear_data`:
+
+- **React Native debug builds** download their code again after the wipe, so this project's Metro must be serving and the app open and connected to it (`BUNDLE_LOSS_REFUSED` otherwise).
+- **Expo development builds** are refused (`BUNDLE_LOSS_REFUSED`), because they would open the dev launcher instead of the app. Use `reset:"none"` and log out in `teardown`.
+- **iOS system apps**, and an installed app that can't be read, are refused (`UNSAFE_ACTION_REFUSED`).
+- **The iOS Keychain** can survive a reinstall. If the app then opens already logged in, the run is `inconclusive`; log out in `teardown`.
 
 A fix check needs the UI tree, so an iOS Simulator without WebDriverAgent is refused with `BACKEND_UNSUPPORTED`.
 
@@ -247,7 +257,13 @@ One consent (`flow_proof_run`) covers the whole phase: restarts, data deletion, 
 - iOS: a hash of the installed `.app` contents.
 - React Native and Expo debug builds: a hash of the bundle that this project's local Metro serves. The APK alone says nothing about the JS code there.
 
-A version that can't be read gives `passes_now`, never `fixed`. A failed run also counts when the phase was cancelled or could not be finished: if the same version passes later, the result is `flaky`.
+A version that can't be read gives `passes_now`, never `fixed`.
+
+### Repeated and cancelled runs
+
+Every finished phase stays in the history, so running `after` again on the same build until it passes gives `flaky`, not `fixed`.
+
+Once the check has one finished phase, a failure also counts when its phase was cancelled: if the same version passes later, the result is `flaky`. Cancelling the very first phase saves nothing.
 
 ### What is saved
 

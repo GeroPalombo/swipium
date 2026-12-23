@@ -1,6 +1,6 @@
 # Concepts
 
-The ideas that cut across Swipium's tools: sessions and jobs, how the project root is found, consent, secret handling, how Swipium reads the screen (refs and settling), iOS modes, device policy, and what a report contains and how its evidence is collected. Per-tool parameters and failure codes are in the [Tool Reference](tools.md); flow files are in [Flows](flows.md); environment variables are in the [README](../README.md#configuration--environment-variables).
+The ideas that cut across Swipium's tools: sessions and jobs, how the project root is found, consent, secret handling, how Swipium reads the screen (refs and settling), iOS modes, device policy, and what a report contains and how its evidence is collected. Per-tool parameters and failure codes are in the [Tool Reference](tools.md); flow files are in [Flows](flows.md); environment variables are in [Configuration](configuration.md).
 
 **Contents**: [Sessions and jobs](#sessions-and-jobs) · [Project root](#project-root) · [Consent](#consent) · [Secrets and redaction](#secrets-and-redaction) · [Screens, refs, and settling](#screens-refs-and-settling) · [iOS modes](#ios-modes) · [Devices](#devices) · [What's in a report](#whats-in-a-report) · [How evidence works](#how-evidence-works) · [Glossary](#glossary)
 
@@ -20,7 +20,7 @@ A session holds one run's device, app, budget, recorded actions, findings, notes
 
 ### Jobs
 
-Long operations run as background jobs and return a `jobId` at once: `qa_test_this` and `qa_test_feature` in `execute` (their default) or `interactive` mode, `qa_explore`, `qa_build` in `run` mode, `qa_bundletool`, `qa_wda build` and `setup`, the boot and install steps of `qa_prepare_target`, and the rest of a `qa_prepare_ios_target` whose simulator is still booting after 30 s. Every call that waits (a long-poll, `qa_wait`, `waitForCompletion`) returns within about 50 s by default, so it fits common client tool timeouts. For clients with longer timeouts, `SWIPIUM_MAX_WAIT_MS` raises the `qa_job_status`, `qa_test_this`, and `qa_wait` cap ([details](mcp-server.md#every-call-returns-within-about-50-s)).
+Long operations run as background jobs and return a `jobId` at once: `qa_test_this` and `qa_test_feature` in `execute` (their default) or `interactive` mode, `qa_explore`, `qa_flow_run` with `prove`, `qa_build` in `run` mode, `qa_bundletool`, `qa_wda build` and `setup`, the boot and install steps of `qa_prepare_target`, and the rest of a `qa_prepare_ios_target` whose simulator is still booting after 30 s. Every call that waits (a long-poll, `qa_wait`, `waitForCompletion`) returns within about 50 s by default, so it fits common client tool timeouts. For clients with longer timeouts, `SWIPIUM_MAX_WAIT_MS` raises the `qa_job_status`, `qa_test_this`, and `qa_wait` cap ([details](mcp-server.md#every-call-returns-within-about-50-s)).
 
 The usual loop:
 
@@ -269,20 +269,23 @@ Every `qa_report` call, and the end of every `qa_test_this` run, writes three fi
 
 **What was tested** is one line at the top of every report: `Tested: launch and login. Not covered:
 the rest of the app.` It lists only checks Swipium ran (launch, first run or login, flows, explored
-screens), then what it tried without a pass, then workflows only an agent note speaks for. A SHIP is a
-verdict on that list, not on the whole app: a `smoke` run never opens the second screen, so it can't
-see a crash there. In `report.json` it is `scope: {tested, notPassed, agentNotes, text}`.
+screens), then what it tried without a pass, then a login typed with `qa_act`, which Swipium doesn't
+judge, then workflows only an agent note speaks for. A SHIP is a verdict on that list, not on the whole
+app: a `smoke` run never opens the second screen, so it can't see a crash there. In `report.json` it is
+`scope: {tested, notPassed, notJudged, agentNotes, text}`.
 
 **`report.html`** is laid out failure first:
 
-1. a banner with the release-gate verdict, a one-line reason and what was tested (plus `partial: job <id> running` when
-   another job of the session hadn't finished, and a notice when `.swipium/policy.json` was ignored);
-2. failures and findings, each with its screenshot, failing step, failure code, and a log tail when
+1. a banner with the release-gate verdict, a one-line reason and what was tested (plus
+   `partial: job <id> running` when another job of the session hadn't finished, and a notice when
+   `.swipium/policy.json` was ignored);
+2. a Before / After block for each [fix check](flows.md#fix-check) of the session;
+3. failures and findings, each with its screenshot, failing step, failure code, and a log tail when
    there is one;
-3. the outcomes table: workflow, result with its flags, and an evidence thumbnail;
-4. the [step timeline](#steps), collapsed when the run passed and open when it failed;
-5. environment changes, device and app, and timing;
-6. the artifacts, with paths relative to the session folder.
+4. the outcomes table: workflow, result with its flags, and an evidence thumbnail;
+5. the [step timeline](#steps), collapsed when the run passed and open when it failed;
+6. environment changes, device and app, and timing;
+7. the artifacts, with paths relative to the session folder.
 
 A run that tested nothing gets a short page instead (only when it really counts as not tested, by the
 same rule as the [release gate](ci-reports.md#release-gate-policy)): the blocker and its fix, the last
@@ -297,11 +300,11 @@ it works offline and makes no network request. Its only link goes to the Swipium
 from the run (workflow names, finding details, screen text) is HTML-escaped, and the page is rendered
 from the already-redacted report. Log tails are redacted with the session's secrets and scrubbed of
 credential shapes (Bearer tokens, JWTs, API keys, passwords); when the CLI renders the page, only the
-credential shapes are scrubbed, since the session's secrets are never written to disk. Screenshots are embedded as 480 px wide thumbnails, up to 8 MB in
-total; past that, or for a PNG it can't decode, an image is listed as a file path instead. The text is
-redacted, but **screenshots are pixels and are never redacted**, so don't share the page of an app
-that shows real secrets on screen (the [secure-field guard](#the-secure-field-guard) keeps password
-and OTP screens out).
+credential shapes are scrubbed, since the session's secrets are never written to disk. Screenshots are
+embedded as 480 px wide thumbnails, up to 8 MB in total; past that, or for a PNG it can't decode, an
+image is listed as a file path instead. The text is redacted, but **screenshots are pixels and are never
+redacted**, so don't share the page of an app that shows real secrets on screen (the [secure-field
+guard](#the-secure-field-guard) keeps password and OTP screens out).
 
 **Paths are relative.** The artifacts list in `report.html` and `artifacts[].path` in `report.json`
 are relative to the session folder (`screenshots/step-12-fail-….png`), never absolute, so a report
@@ -325,6 +328,7 @@ screen. The writers are:
 - `qa_act`: one step per call, including calls that return an error;
 - flows (`qa_flow_run`, suite replay, saved flows in `qa_smoke`): one step per flow step;
 - `qa_smoke`: one step for the launch and health check;
+- first runs (`qa_first_run`, `qa_test_this`): one step per tap or filled field;
 - `qa_explore`: one summary step, linked to the screen graph;
 - `qa_note`: one `note` step per recorded outcome.
 
@@ -364,7 +368,7 @@ Three flags qualify a result. They change how it is shown, not the release gate:
 
 | Flag | Meaning |
 | --- | --- |
-| `unverified` | An agent's pass claim that no Swipium check or device evidence backs. It shows as `pass (unverified)` and is a skipped JUnit case. |
+| `unverified` | An agent's pass claim in a run where no Swipium check exercised the app. It shows as `pass (unverified)` and is a skipped JUnit case. |
 | `contradicted` | A pass whose step range holds a high crash, ANR or app-error finding, or a failed flow or smoke step. A failed `qa_act` step doesn't count: agents often miss an element and retry. |
 | `flaky` | The workflow's attempts include both a pass and a fail (`attempts[]` lists them). A fail followed by a blocked attempt is not flaky. |
 
@@ -385,9 +389,8 @@ replaces an agent note. Only a pass or fail replaces anything: a later `blocked`
 `not_applicable` attempt keeps the last pass or fail as the outcome that counts. So an agent's pass
 note never clears a Swipium failure, and a budget skip never hides an earlier failure. First-run and
 login results are the exception: they replace only each other, and their last attempt counts even when
-it is `blocked`. Findings are never
-replaced: a crash recorded on the first attempt still blocks after a passing retry. Details and
-examples: [Release-gate policy](ci-reports.md#release-gate-policy).
+it is `blocked`. Findings are never replaced: a crash recorded on the first attempt still blocks after a
+passing retry. Details and examples: [Release-gate policy](ci-reports.md#release-gate-policy).
 
 `report.json` still keeps every attempt in `testOutcomes[]`: the one that counts carries `attempts`
 and `flaky`, and the others carry `superseded: true`, so a script counting outcomes should skip
