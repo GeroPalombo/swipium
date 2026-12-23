@@ -8,7 +8,9 @@ import { downscalePng } from '../lib/png.js';
 import { artifactDirectoryName, decodeUriSegment } from '../session/store.js';
 import {
   isNotTested,
+  isRequiredNotPassed,
   latestAttempts,
+  REQUIRED_NOT_PASSED,
   reportPolicyVerdicts,
   type ReportData,
   type ReportFinding,
@@ -356,10 +358,12 @@ async function failuresHtml(ctx: RenderCtx, steps: ReportStep[], failed: ReportN
   if (!failed.length && !findings.length) out.push('<p class="muted">No failed workflows and no findings.</p>');
   for (const n of failed) {
     const step = failingStep(n, steps);
-    const code = step?.failureCode ?? n.category;
+    const code = isRequiredNotPassed(n) ? REQUIRED_NOT_PASSED : (step?.failureCode ?? n.category);
     const logUri = outcomeLogUri(n, code, steps, findings);
     const shotUri = step?.screenshotUri ?? evidenceUris(n).find((u) => isImageUri(u, byUri.get(u)));
-    const shot = shotUri ? await img.render(shotUri, `${n.workflow} failure`) : '<span class="missing">no screenshot</span>';
+    const shot = shotUri
+      ? await img.render(shotUri, `${n.workflow} failure`)
+      : `<span class="missing">${esc(n.checkpointSkipped ?? 'no screenshot')}</span>`;
     const flags = outcomeFlags(n)
       .map((f) => `<span class="flag warn">${esc(f)}</span>`)
       .join('');
@@ -430,6 +434,7 @@ export async function renderReportHtml(report: ReportData, opts: RenderHtmlOptio
   out.push(
     `<section class="banner ${gate.tone}" id="verdict"><div class="verdict">Release gate: ${esc(gate.verdict)}</div>` +
       `<p>${esc(gate.reason)}</p>${partialLine(r)}` +
+      (r.scope?.text ? `<p>${esc(r.scope.text)}</p>` : '') +
       (r.executiveSummary?.nextAction ? `<p><strong>Next action:</strong> ${esc(r.executiveSummary.nextAction)}</p>` : '') +
       '</section>',
   );

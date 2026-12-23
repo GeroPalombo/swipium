@@ -263,12 +263,18 @@ Every `qa_report` call, and the end of every `qa_test_this` run, writes three fi
 | File | For | What it holds |
 | --- | --- | --- |
 | `report.html` | A person | One self-contained page: the verdict, what failed and why, with screenshots. One stable path per session, overwritten on every report. Its path comes back as `reportHtmlPath`. |
-| `report-<timestamp>-summary.md` (`report.md`) | The agent | At most 2 KB, failure first: verdict, health, the not-tested reason, up to 8 failures with their failing step and screenshot URI, up to 5 findings, the pass count, and where the other two files are. |
+| `report-<timestamp>-summary.md` (`report.md`) | The agent | At most 2 KB, failure first: verdict, health, what was tested, the not-tested reason, up to 8 failures with their failing step and screenshot URI, up to 5 findings, the pass count, and where the other two files are. |
 | `report-<timestamp>.json` | CI and scripts | Everything: verdicts, outcomes, findings, the step timeline, environment changes, the mutation ledger, readiness, timing, and the artifact list. `swipium report` renders every CI format from it. |
+
+**What was tested** is one line at the top of every report: `Tested: launch and login. Not covered:
+the rest of the app.` It lists only checks Swipium ran (launch, first run or login, flows, explored
+screens), then what it tried without a pass, then workflows only an agent note speaks for. A SHIP is a
+verdict on that list, not on the whole app: a `smoke` run never opens the second screen, so it can't
+see a crash there. In `report.json` it is `scope: {tested, notPassed, agentNotes, text}`.
 
 **`report.html`** is laid out failure first:
 
-1. a banner with the release-gate verdict and a one-line reason (plus `partial: job <id> running` when
+1. a banner with the release-gate verdict, a one-line reason and what was tested (plus `partial: job <id> running` when
    another job of the session hadn't finished, and a notice when `.swipium/policy.json` was ignored);
 2. failures and findings, each with its screenshot, failing step, failure code, and a log tail when
    there is one;
@@ -361,7 +367,11 @@ Three flags qualify a result. They change how it is shown, not the release gate:
 | `contradicted` | A pass whose step range holds a high crash, ANR or app-error finding, or a failed flow or smoke step. A failed `qa_act` step doesn't count: agents often miss an element and retry. |
 | `flaky` | The workflow's attempts include both a pass and a fail (`attempts[]` lists them). A fail followed by a blocked attempt is not flaky. |
 
-Evidence is labelled by who judged it: Swipium's smoke, flow and explore results are
+One more field does change the gate: `required: true` marks a flow that has to pass (a submitted
+login, a first run that got stuck). Without a pass it fails the gate with `REQUIRED_FLOW_NOT_PASSED`,
+even as `blocked`. See [Required flows](ci-reports.md#required-flows).
+
+Evidence is labelled by who judged it: Swipium's smoke, flow, first-run and explore results are
 `structured_locator` (`visual_match` for a flow decided by a visual step), and `manual_review` is for
 agent notes that name no method.
 
@@ -372,7 +382,9 @@ attempt. The name is compared trimmed and case-folded. A later attempt replaces 
 from the same kind of source: a Swipium run (flow, smoke) replaces a Swipium run, an agent note
 replaces an agent note. Only a pass or fail replaces anything: a later `blocked`, `skipped` or
 `not_applicable` attempt keeps the last pass or fail as the outcome that counts. So an agent's pass
-note never clears a Swipium failure, and a budget skip never hides an earlier failure. Findings are never
+note never clears a Swipium failure, and a budget skip never hides an earlier failure. First-run and
+login results are the exception: they replace only each other, and their last attempt counts even when
+it is `blocked`. Findings are never
 replaced: a crash recorded on the first attempt still blocks after a passing retry. Details and
 examples: [Release-gate policy](ci-reports.md#release-gate-policy).
 

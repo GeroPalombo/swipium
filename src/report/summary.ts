@@ -4,7 +4,16 @@
 // Also builds the agent summary (summary.md / the report head): a <= 2 KB, failure-first text.
 
 import { FAILURES } from '../oracle/failures.js';
-import { isNotTested, latestAttempts, sliceChars, type ReportFinding, type ReportNote, type ReportStep } from './export.js';
+import {
+  isNotTested,
+  isRequiredNotPassed,
+  latestAttempts,
+  REQUIRED_NOT_PASSED,
+  sliceChars,
+  type ReportFinding,
+  type ReportNote,
+  type ReportStep,
+} from './export.js';
 import { pickNotTestedLog, type LogPickInput } from './logTail.js';
 
 export type ReleaseRisk = 'ship' | 'caution' | 'block';
@@ -17,6 +26,9 @@ export interface RiskInput {
   highSeverityCount: number;
   failCount: number;
   blockedCount: number;
+  /** Required flows (first run, login) that did not pass. A CAUTION like any blocked workflow, but
+   *  the release gate fails on them. */
+  requiredNotPassed?: Array<{ workflow: string; reason?: string; recommendedSetup?: string }>;
   /** Failed workflows that are not app failures (missing_test_data, destructive_refused, intentionally_skipped). The
    *  release gate blocks on them by default, so the headline is never SHIP: a CAUTION. */
   otherFailCount?: number;
@@ -78,6 +90,8 @@ export function releaseAssessment(i: RiskInput): ReleaseAssessment {
     cautions.push(
       `app health unverified (${i.appHealthUnverifiedReason ?? 'visual-only: no UI tree was read'}, so an error screen could be missed; check the screenshot)`,
     );
+  const required = i.requiredNotPassed ?? [];
+  if (required.length) cautions.push(`required flow(s) did not pass: ${required.map((n) => n.workflow).join(', ')}`);
   if (i.blockedCount > 0) cautions.push(`${i.blockedCount} workflow(s) blocked by missing preconditions`);
   if ((i.otherFailCount ?? 0) > 0)
     cautions.push(`${i.otherFailCount} workflow(s) failed for a non-app reason (the release gate fails on them unless the policy warns)`);
@@ -86,11 +100,13 @@ export function releaseAssessment(i: RiskInput): ReleaseAssessment {
   if (cautions.length) {
     const next = i.notTested
       ? `Not tested: ${i.notTested.reason}. Exercise it (or provide the missing setup), then re-run.`
-      : i.topBlocked
-        ? `Provide setup for "${i.topBlocked.workflow}"${i.topBlocked.recommendedSetup ? `: ${i.topBlocked.recommendedSetup}` : ''}, then re-run.`
-        : i.topOtherFail
-          ? `Resolve "${i.topOtherFail.workflow}"${i.topOtherFail.category ? ` (${i.topOtherFail.category})` : ''}${i.topOtherFail.reason ? `: ${i.topOtherFail.reason}` : ''}, then re-run.`
-          : (i.coverageGaps?.[0]?.next ?? 'Review the cautions below before shipping.');
+      : required.length
+        ? `"${required[0].workflow}" did not pass${required[0].reason ? ` (${required[0].reason})` : ''}. ${required[0].recommendedSetup ?? 'Check it by hand, then re-run.'}`
+        : i.topBlocked
+          ? `Provide setup for "${i.topBlocked.workflow}"${i.topBlocked.recommendedSetup ? `: ${i.topBlocked.recommendedSetup}` : ''}, then re-run.`
+          : i.topOtherFail
+            ? `Resolve "${i.topOtherFail.workflow}"${i.topOtherFail.category ? ` (${i.topOtherFail.category})` : ''}${i.topOtherFail.reason ? `: ${i.topOtherFail.reason}` : ''}, then re-run.`
+            : (i.coverageGaps?.[0]?.next ?? 'Review the cautions below before shipping.');
     return { risk: 'caution', reasons: cautions, nextAction: next };
   }
 
@@ -120,6 +136,7 @@ export interface AgentSummaryReport extends LogPickInput {
   findings?: Array<Partial<ReportFinding> & { severity?: string; kind?: string; detail?: string }>;
   steps?: ReportStep[];
   partial?: { jobId: string; kind: string } | null;
+  scope?: { text: string } | null;
   /** The report's one high count (unique app/native findings, tool failures excluded). */
   highSeverityCount?: number;
   /** A broken or partly unknown .swipium/policy.json (the gate ignores what it can't read). */
@@ -145,6 +162,7 @@ function clip(s: string, n: number): string {
 }
 
 function failureCodeOf(n: ReportNote & { failureCode?: string }, step?: ReportStep): string {
+  if (isRequiredNotPassed(n)) return REQUIRED_NOT_PASSED;
   if (step?.failureCode) return step.failureCode;
   if (n.failureCode) return n.failureCode;
   const fromSteps = n.steps?.find((st) => st.failureCode)?.failureCode;
@@ -220,6 +238,7 @@ export function buildAgentSummary(report: AgentSummaryReport, opts: AgentSummary
     if (report.partial)
       lines.push(`Partial: job ${report.partial.jobId} (${report.partial.kind}) was still running; report again when it ends.`);
     lines.push(`Health: native ${healthWord(report.nativeHealth)}, app ${healthWord(report.appHealth)}`);
+    if (report.scope?.text) lines.push(clip(report.scope.text, Math.max(clipAt, 100) * 2));
     if (report.releasePolicyNotice) lines.push(`Policy: ${clip(report.releasePolicyNotice, clipAt)}`);
     if (nt) {
       const code = nt.failureCode ?? 'NOT_TESTED';

@@ -304,7 +304,9 @@ async function runAccountCycle(
   let runState: AuditRunState = 'completed';
   try {
     const fr = await runFirstRun(sessions, session, driver, { mode: 'until_home', allowGeneratedAccount: true });
-    switch (fr.accountOutcome) {
+    // Filling the form in is not an account: the run has to get past it.
+    const gotThrough = fr.loginOutcome ? fr.loginOutcome.outcome === 'pass' : fr.state === 'completed';
+    switch (!gotThrough && /^(created|used_)/.test(fr.accountOutcome) ? 'not_through' : fr.accountOutcome) {
       case 'created':
       case 'used_provided_credentials':
         createResult = {

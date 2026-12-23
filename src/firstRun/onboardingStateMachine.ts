@@ -4,6 +4,7 @@
 
 import type { SnapshotElement } from '../drivers/Driver.js';
 import { classifyRisk, isThirdPartySignIn } from '../explore/policy.js';
+import { isAdvanceControl } from './classifyScreen.js';
 import type { PlannedAction } from './types.js';
 
 // Forward controls, ranked: an explicit "skip" finishes onboarding fastest; otherwise advance.
@@ -29,6 +30,8 @@ export function planOnboardingStep(elements: SnapshotElement[]): OnboardingStep 
     const hay = `${el.label ?? ''} ${el.text ?? ''} ${el.id ?? ''}`;
     const match = FORWARD_RANKED.find((f) => f.re.test(hay));
     if (!match) continue;
+    // "Next meeting" or "Continue watching" is content, not a way forward.
+    if (/next|continue/.test(match.why) && !isAdvanceControl(el)) continue;
     // Never advance via something the risk classifier flags as destructive.
     if (classifyRisk({ label: el.label ?? el.text, id: el.id, role: el.role }).risk === 'destructive') continue;
     // "Continue with Apple" is a third-party sign-in, not an onboarding step.

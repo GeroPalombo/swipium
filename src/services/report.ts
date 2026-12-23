@@ -14,6 +14,7 @@ import { toolVerdictFor } from '../report/toolHealth.js';
 import { getDriver } from '../session/attach.js';
 import { restoreNetwork } from '../tools/network.js';
 import { buildAgentSummary, releaseAssessment } from '../report/summary.js';
+import { reportScope } from '../report/scope.js';
 import { renderReportHtml } from '../report/html.js';
 import { log } from '../lib/logger.js';
 import {
@@ -29,6 +30,7 @@ import {
   annotateAttempts,
   computeAttemptKey,
   isNotTested,
+  isRequiredNotPassed,
   workflowKey,
   latestAttempts,
   redactReportData,
@@ -290,7 +292,10 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
   // the same collapse the release gate and JUnit use (report/export.ts latestAttempts), so a flow that
   // failed and then passed on a separate run never blocks the banner while the gate passes.
   const gated = latestAttempts(notes);
-  const blockedCount = gated.filter((n) => n.outcome === 'blocked').length;
+  // Required flows that did not pass (a dead login) read as such, not as a missing precondition. The
+  // login says more than the first run it belongs to, so it goes first.
+  const requiredNotPassed = gated.filter(isRequiredNotPassed).sort((a, b) => +(a.workflow === 'first_run') - +(b.workflow === 'first_run'));
+  const blockedCount = gated.filter((n) => n.outcome === 'blocked' && !n.required).length;
   const APP_OWNED_FAIL_CATEGORIES = new Set(['app_bug', 'other']);
   // A Swipium-generated flow failing on a locator step is automation drift (category
   // 'other' + AUTOMATION_DRIFT_NOTE): a caution to repair the flow, never an app FAIL / BLOCK.
@@ -308,7 +313,7 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
   );
   const topHigh = high.find((f) => !isToolFinding(f)) ?? high[0];
   const topAppFailNote = appFailNotes[0];
-  const topBlockedNote = gated.find((n) => n.outcome === 'blocked');
+  const topBlockedNote = requiredNotPassed[0] ?? gated.find((n) => n.outcome === 'blocked');
   // No evidence => never SHIP. Only a Swipium-run check that
   // looked at the app's UI and found it healthy counts as exercising the app: a smoke or flow pass
   // whose oracle read the UI (a launch smoke with app=ok, so RedBox / blank were ruled out), or an
@@ -500,6 +505,11 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
     highSeverityCount,
     failCount: appFailCount,
     blockedCount: blockedCount + toolLimitationFailCount + driftFailCount,
+    requiredNotPassed: requiredNotPassed.map((n) => ({
+      workflow: n.workflow,
+      reason: n.reason ? redact(n.reason) : undefined,
+      recommendedSetup: n.recommendedSetup,
+    })),
     otherFailCount: otherFailNotes.length,
     topOtherFail: otherFailNotes[0]
       ? {
@@ -593,6 +603,7 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
     if (notTested && !notTested.reachedApp) return { status: 'NONE', summary: `Nothing was tested: ${notTested.reason}.` };
     if (
       blockedCount > 0 ||
+      requiredNotPassed.length > 0 ||
       toolLimitationNotes.length > 0 ||
       driftFailCount > 0 ||
       otherFailNotes.length > 0 ||
@@ -789,6 +800,7 @@ export async function generateSessionReport(sessions: SessionStore, session: Ses
     coverage,
     appVerdict,
     coverageVerdict,
+    ...(countsAsNotTested ? {} : { scope: reportScope(gated, ex?.summary.screensVisited ?? 0) }),
     toolVerdict,
     automationBackend,
     readiness,

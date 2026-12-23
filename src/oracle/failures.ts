@@ -169,6 +169,7 @@ export type FailureCode =
   | 'NO_APP_MAP'
   | 'NO_RECORDED_ACTIONS'
   | 'NOT_TESTED'
+  | 'REQUIRED_FLOW_NOT_PASSED'
   | 'BUDGET_EXHAUSTED'
   | 'UNEMITTABLE_STEP'
   | 'INVALID_ARGUMENT'
@@ -1296,6 +1297,15 @@ export const FAILURES: Record<FailureCode, FailureInfo> = {
     summary: 'The run never reached or exercised the app, so nothing was tested (not a pass)',
     recovery:
       'Fix what stopped the run (see the report next action: build, Metro, device, setup), then re-run qa_test_this. A report with no evidence never gates as SHIP.',
+  },
+  REQUIRED_FLOW_NOT_PASSED: {
+    bucket: 'app_bug',
+    severity: 'high',
+    retrySafe: true,
+    owner: 'app',
+    summary: 'A required flow (login, first run) ran but did not reach a pass, for example a login button that does nothing',
+    recovery:
+      'Open the evidence and do the same step by hand: if it is stuck there too, fix the app; if it works, check the network, backend and test account of this device. To only warn, put "required_flow_not_passed" in warnOn and keep a non-empty blockOn in .swipium/policy.json.',
   },
   BUDGET_EXHAUSTED: {
     bucket: 'mcp_limitation',
